@@ -7,7 +7,9 @@ requires-python = ">=3.10"
 dependencies = [
     "fastmcp>=2.0.0,<3.0.0",
     "huckleberry-api>=0.1.18,<0.2",  # 0.2 is an async rewrite (needs an aiohttp websession)
+    "pydantic>=2",
     "python-dotenv>=1.0.0",
+    "requests>=2",
 ]
 
 [project.optional-dependencies]

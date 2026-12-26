@@ -65,3 +65,26 @@ def timestamp_to_local_iso(timestamp: float, user_timezone=None) -> str:
     if user_timezone:
         dt = dt.astimezone(user_timezone)
     return dt.isoformat()
+
+
+def update_last_event(doc_ref, field: str, event: dict, updated_at: float) -> None:
+    """Record an event as the child's latest of its kind, which the app shows on its home screen.
+
+    Does nothing if a later event is already recorded, so logging a past event doesn't hide it.
+
+    Args:
+        doc_ref: Firestore document that holds the child's `prefs`
+        field: Name of the summary in `prefs`, such as "lastPotty"
+        event: Summary to store. Its `start` is the event's Unix timestamp
+        updated_at: Unix timestamp of this change
+    """
+    prefs = (doc_ref.get().to_dict() or {}).get("prefs") or {}
+    last_start = (prefs.get(field) or {}).get("start")
+    if last_start is not None and last_start > event["start"]:
+        return
+
+    # Merging by field path replaces the old summary whole, and creates the document if it's missing.
+    doc_ref.set(
+        {"prefs": {field: event, "timestamp": {"seconds": updated_at}, "local_timestamp": updated_at}},
+        merge=[f"prefs.{field}", "prefs.timestamp", "prefs.local_timestamp"],
+    )

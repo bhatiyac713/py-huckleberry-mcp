@@ -9,6 +9,8 @@ A Model Context Protocol (MCP) server built with FastMCP that interfaces with th
 - **Child Management**: List and manage multiple child profiles
 - **Sleep Tracking**: Start, pause, resume, complete, and cancel sleep sessions with automatic history tracking
 - **Feeding Tracking**: Track breastfeeding sessions with side switching
+- **Meal Logging**: Record solid food meals with foods, amounts, and reactions
+- **Potty Logging**: Record toilet training events, separate from diaper changes
 - **Diaper Logging**: Record diaper changes with type, amount, color, and consistency details
 - **Growth Tracking**: Log and retrieve weight, height, and head circumference measurements
 
@@ -45,11 +47,12 @@ This server uses the [FastMCP](https://github.com/jlowin/fastmcp) framework for 
 - Built-in error handling and protocol compliance
 - Support for multiple transport types (STDIO, HTTP)
 
-The server implements 22 tools across 5 categories:
+The server implements 25 tools across 6 categories:
 - Child Management (2 tools)
 - Sleep Tracking (7 tools)
-- Feeding Tracking (8 tools)
-- Diaper Tracking (2 tools)
+- Feeding Tracking (9 tools)
+- Meal Tracking (1 tool)
+- Diaper and Potty Tracking (3 tools)
 - Growth Tracking (3 tools)
 
 All tools use lazy authentication - credentials are validated on first tool use rather than at server startup.
@@ -252,7 +255,25 @@ Get feeding history for a child within a date range (defaults to last 7 days).
 
 **Example**: "Show me today's feedings"
 
-### Diaper Tracking
+### Meal Tracking
+
+#### `log_meal`
+Log a solid food meal. Supports retroactive logging with optional timestamp.
+
+**Parameters**:
+- `child_uid` (string, required): The child's unique identifier
+- `foods` (list, required): Foods in the meal, each with a `name` and an optional `amount` (free text, such as "2 tbsp" or "most")
+- `reaction` (string, optional): Reaction to the meal ("LOVED", "MEH", "HATED", "ALLERGIC")
+- `notes` (string, optional): Optional notes about the meal
+- `timestamp` (string, optional): Timestamp in ISO format for retroactive logging. If not provided, uses current time.
+
+**Food names**: A name that matches one of the child's custom foods or Huckleberry's food catalog (ignoring case) uses that food. Any other name is added to the child's custom foods in Huckleberry.
+
+**Note**: `get_feeding_history` lists meals without their foods, as entries with zero duration.
+
+**Example**: "Log lunch at noon: half a banana and some oatmeal"
+
+### Diaper and Potty Tracking
 
 #### `log_diaper`
 Log a diaper change with details. Supports retroactive logging with optional timestamp.
@@ -273,6 +294,21 @@ Log a diaper change with details. Supports retroactive logging with optional tim
 **Examples**:
 - "Log a diaper change with pee and poo"
 - "Log a wet diaper from 2 hours ago" (with retroactive timestamp)
+
+#### `log_potty`
+Log a potty (toilet training) event. Supports retroactive logging with optional timestamp.
+
+**Parameters**:
+- `child_uid` (string, required): The child's unique identifier
+- `result` (string, required): What happened ("wentPotty", "satButDry", "accident")
+- `mode` (string): What came out ("pee", "poo", "both"). Required unless `result` is "satButDry".
+- `pee_amount`, `poo_amount`, `color`, `consistency`, `notes`, `timestamp` (optional): Same as for `log_diaper`
+
+**Note**: `get_diaper_history` lists potty events too, and doesn't tell them apart from diaper changes.
+
+**Examples**:
+- "She peed in the potty at 10am"
+- "Log a potty accident, poo"
 
 #### `get_diaper_history`
 Get diaper change history for a child within a date range (defaults to last 7 days).
@@ -380,7 +416,8 @@ src/huckleberry_mcp/
     ├── children.py    # Child management tools
     ├── sleep.py       # Sleep tracking tools
     ├── feeding.py     # Feeding/breastfeeding tools
-    ├── diaper.py      # Diaper logging tools
+    ├── meal.py        # Solid food meal logging tool
+    ├── diaper.py      # Diaper and potty logging tools
     └── growth.py      # Growth measurement tools
 ```
 
