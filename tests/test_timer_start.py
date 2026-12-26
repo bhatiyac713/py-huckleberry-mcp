@@ -1,4 +1,4 @@
-"""Tests for timers that start in the past, using the library's real timer code."""
+"""Tests for starting timers, using the library's real timer code."""
 
 import time
 from datetime import datetime, timedelta, timezone
@@ -17,7 +17,10 @@ TIMEZONE = ZoneInfo("America/New_York")  # The mock account's
 def library_timers(db):
     """Run the library's timer methods against the test Firestore."""
     api = sleep.get_authenticated_api.return_value
-    for name in ("start_sleep", "complete_sleep", "start_feeding", "switch_feeding_side", "complete_feeding"):
+    for name in (
+        "start_sleep", "pause_sleep", "cancel_sleep", "complete_sleep",
+        "start_feeding", "pause_feeding", "cancel_feeding", "complete_feeding", "switch_feeding_side",
+    ):
         getattr(api, name).side_effect = partial(getattr(HuckleberryAPI, name), api)
 
 
@@ -97,3 +100,34 @@ async def test_invalid_start_time_starts_nothing(db, start_time, error):
 
     for collection in ("sleep", "feed"):
         assert db.collection(collection).document(CHILD).get().to_dict() is None
+
+
+SLEEP_TIMER = ("sleep", sleep.start_sleep, sleep.pause_sleep, (sleep.complete_sleep, sleep.cancel_sleep))
+FEEDING_TIMER = (
+    "feed", partial(feeding.start_breastfeeding, side="left"), feeding.pause_feeding,
+    (feeding.complete_feeding, feeding.cancel_feeding),
+)
+
+
+@pytest.mark.parametrize("collection, start, pause, ends", [SLEEP_TIMER, FEEDING_TIMER])
+async def test_active_timer_is_not_replaced(db, collection, start, pause, ends):
+    for end in ends:
+        await start(CHILD)
+        running = _timer(db, collection)
+        with pytest.raises(ValueError, match="already running"):
+            await start(CHILD, start_time=_minutes_ago(10).isoformat())
+        assert _timer(db, collection) == running
+
+        await pause(CHILD)
+        paused = _timer(db, collection)
+        with pytest.raises(ValueError, match="already paused"):
+            await start(CHILD)
+        assert _timer(db, collection) == paused
+
+        await end(CHILD)  # The next round starts a new timer
+
+
+async def test_sleep_and_feeding_timers_are_independent(db):
+    await sleep.start_sleep(CHILD)
+    await feeding.start_breastfeeding(CHILD, "left")
+    assert _timer(db, "sleep")["active"] and _timer(db, "feed")["active"]

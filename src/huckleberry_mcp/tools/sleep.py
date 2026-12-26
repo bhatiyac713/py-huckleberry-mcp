@@ -22,7 +22,8 @@ from ..auth import get_authenticated_api
 from .children import validate_child_uid
 from ..entries import EntryKind, find_entry, pick, save_entry
 from ..utils import (
-    get_intervals, iso_to_timestamp, iso_datetime_to_timestamp, timer_start_to_timestamp, timestamp_to_local_iso
+    check_no_active_timer, get_intervals, iso_to_timestamp, iso_datetime_to_timestamp, timer_start_to_timestamp,
+    timestamp_to_local_iso
 )
 
 SLEEP = EntryKind(
@@ -257,8 +258,9 @@ async def start_sleep(child_uid: str, start_time: Optional[str] = None) -> Dict[
         - timestamp (str): Session start time in local ISO format
 
     Raises:
-        ValueError: If child_uid is invalid, or start_time is invalid or in the future
-        Exception: If a sleep session is already active for this child, or API fails
+        ValueError: If child_uid is invalid, start_time is invalid or in the future, or a sleep session is
+            already active (running or paused) for this child
+        Exception: When API fails
     """
     try:
         await validate_child_uid(child_uid)
@@ -266,11 +268,13 @@ async def start_sleep(child_uid: str, start_time: Optional[str] = None) -> Dict[
 
         start = time.time() if start_time is None else timer_start_to_timestamp(start_time, api._timezone)
 
+        sleep_ref = api._get_firestore_client().collection("sleep").document(child_uid)
+        check_no_active_timer(sleep_ref, "sleep")
+
         # Start sleep timer
         api.start_sleep(child_uid)
         if start_time is not None:
             # The library always starts at the current time. Sleep timers store milliseconds.
-            sleep_ref = api._get_firestore_client().collection("sleep").document(child_uid)
             sleep_ref.update({"timer.timerStartTime": start * 1000})
 
         return {

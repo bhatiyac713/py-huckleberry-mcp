@@ -121,7 +121,7 @@ Directly log a completed sleep session without using the timer. Useful for retro
 **Example**: "Log a sleep session from 2pm to 4pm yesterday"
 
 #### `start_sleep`
-Begin a sleep tracking session for a child using real-time timer.
+Begin a sleep tracking session for a child using real-time timer. Fails if a sleep timer is already running or paused for the child.
 
 **Parameters**:
 - `child_uid` (string, required): The child's unique identifier
@@ -199,7 +199,7 @@ Directly log a completed breastfeeding session without using the timer. Useful f
 - "Log breastfeeding: 10 minutes left, 15 minutes right, starting at 3pm today"
 
 #### `start_breastfeeding`
-Begin a breastfeeding tracking session using real-time timer.
+Begin a breastfeeding tracking session using real-time timer. Fails if a feeding timer is already running or paused for the child.
 
 **Parameters**:
 - `child_uid` (string, required): The child's unique identifier

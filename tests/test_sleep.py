@@ -30,6 +30,7 @@ def mock_api():
     # Setup chain: client.collection("sleep").document(child_uid)
     mock_firestore.collection.return_value = mock_collection
     mock_collection.document.return_value = mock_document
+    mock_document.get.return_value.to_dict.return_value = {}  # No timer is active
 
     # Setup chain: sleep_ref.collection("intervals").document(interval_id)
     mock_document.collection.return_value = mock_intervals_collection

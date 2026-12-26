@@ -23,7 +23,8 @@ from ..auth import get_authenticated_api
 from .children import validate_child_uid
 from ..entries import EntryKind, find_entry, pick, save_entry
 from ..utils import (
-    get_intervals, iso_to_timestamp, iso_datetime_to_timestamp, timer_start_to_timestamp, timestamp_to_local_iso
+    check_no_active_timer, get_intervals, iso_to_timestamp, iso_datetime_to_timestamp, timer_start_to_timestamp,
+    timestamp_to_local_iso
 )
 
 VALID_BOTTLE_TYPES = ["Formula", "Breast Milk", "Mixed"]
@@ -503,8 +504,9 @@ async def start_breastfeeding(child_uid: str, side: str, start_time: Optional[st
         - timestamp (str): Session start time in local ISO format
 
     Raises:
-        ValueError: If side is not "left" or "right", child_uid is invalid, or start_time is invalid or in the future
-        Exception: If a feeding session is already active for this child, or API fails
+        ValueError: If side is not "left" or "right", child_uid is invalid, start_time is invalid or in the
+            future, or a feeding session is already active (running or paused) for this child
+        Exception: When API fails
     """
     try:
         await validate_child_uid(child_uid)
@@ -518,11 +520,13 @@ async def start_breastfeeding(child_uid: str, side: str, start_time: Optional[st
 
         start = time.time() if start_time is None else timer_start_to_timestamp(start_time, api._timezone)
 
+        feed_ref = api._get_firestore_client().collection("feed").document(child_uid)
+        check_no_active_timer(feed_ref, "feeding")
+
         # Start feeding timer
         api.start_feeding(child_uid, side=side.lower())
         if start_time is not None:
             # The library always starts at the current time. Feeding timers store seconds, unlike sleep timers.
-            feed_ref = api._get_firestore_client().collection("feed").document(child_uid)
             feed_ref.update({"timer.feedStartTime": start, "timer.timerStartTime": start})
 
         return {
