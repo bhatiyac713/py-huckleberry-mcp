@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Optional
 from datetime import datetime, timezone, timedelta
 from ..auth import get_authenticated_api
 from .children import validate_child_uid
-from ..utils import iso_to_timestamp, iso_datetime_to_timestamp, timestamp_to_local_iso
+from ..utils import get_intervals, iso_to_timestamp, iso_datetime_to_timestamp, timestamp_to_local_iso
 
 
 async def log_bottle_feeding(
@@ -555,7 +555,7 @@ async def get_feeding_history(
     end_date: Optional[str] = None
 ) -> List[Dict[str, Any]]:
     """
-    Get feeding history for a child.
+    Get feeding history for a child: breastfeeding, bottles, and solid food meals.
 
     Args:
         child_uid: The child's unique identifier (from list_children)
@@ -565,9 +565,13 @@ async def get_feeding_history(
     Returns:
         List of dicts, each containing:
         - start_time (str): Feeding start time in local ISO format
+        - mode (str): Feeding type ("breast", "bottle", or "solids")
         - left_duration_minutes (int): Duration on left breast in minutes
         - right_duration_minutes (int): Duration on right breast in minutes
         - is_multi_entry (bool): True if this was a batch-logged entry
+        - foods (list | None): For a meal, its foods, each with name and amount. None otherwise
+        - reaction (str | None): Reaction to a meal ("LOVED", "MEH", "HATED", or "ALLERGIC") if recorded
+        - notes (str | None): Notes if recorded, None otherwise
 
     Raises:
         Exception: When API fails
@@ -590,8 +594,8 @@ async def get_feeding_history(
         else:
             end_timestamp = iso_to_timestamp(end_date, user_timezone)
 
-        # Use get_feed_intervals which returns list of dicts with 'start', 'leftDuration', 'rightDuration'
-        intervals = api.get_feed_intervals(child_uid, start_timestamp, end_timestamp)
+        feed_ref = api._get_firestore_client().collection("feed").document(child_uid)
+        intervals = get_intervals(feed_ref, start_timestamp, end_timestamp)
 
         result = []
         for interval in intervals:
@@ -602,11 +606,23 @@ async def get_feeding_history(
             left_mins = interval.get("leftDuration", 0) // 60
             right_mins = interval.get("rightDuration", 0) // 60
 
+            foods = None
+            if interval.get("mode") == "solids":
+                foods = [
+                    {"name": food.get("created_name"), "amount": food.get("amount")}
+                    for food in (interval.get("foods") or {}).values()
+                ]
+            reactions = interval.get("reactions") or {}
+
             result.append({
                 "start_time": start_time,
+                "mode": interval.get("mode"),
                 "left_duration_minutes": left_mins,
                 "right_duration_minutes": right_mins,
-                "is_multi_entry": interval.get("is_multi_entry", False),
+                "is_multi_entry": interval["is_multi_entry"],
+                "foods": foods,
+                "reaction": next((name for name, is_set in reactions.items() if is_set), None),
+                "notes": interval.get("notes"),
             })
 
         return result

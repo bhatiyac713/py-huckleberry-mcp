@@ -8,11 +8,14 @@ from google.auth.credentials import AnonymousCredentials
 from google.cloud import firestore
 from google.cloud.firestore_v1._helpers import pbs_for_set_with_merge
 from huckleberry_mcp.utils import (
+    get_intervals,
     iso_to_timestamp,
     iso_datetime_to_timestamp,
     timestamp_to_local_iso,
     update_last_event,
 )
+
+from .conftest import set_intervals
 
 
 def test_timestamp_to_local_iso_without_timezone():
@@ -78,4 +81,17 @@ def test_update_last_event_replaces_whole_summary():
     [write] = pbs_for_set_with_merge(doc._document_path, data, merge)
     assert sorted(write.update_mask.field_paths) == [
         "prefs.lastSolid", "prefs.local_timestamp", "prefs.timestamp"
+    ]
+
+
+def test_get_intervals_filters_batches_and_sorts():
+    """Batched entries can't be queried by date, so they must be filtered here."""
+    api = MagicMock()
+    set_intervals(api, single=[{"start": 150, "isPotty": True}], multi=[[{"start": s} for s in (99, 100, 199, 200)]])
+    doc = api._get_firestore_client().collection("diaper").document("child1")
+
+    assert get_intervals(doc, 100, 200) == [
+        {"start": 100, "is_multi_entry": True},
+        {"start": 150, "isPotty": True, "is_multi_entry": False},
+        {"start": 199, "is_multi_entry": True},
     ]

@@ -244,7 +244,7 @@ Cancel and discard a feeding tracking session.
 **Example**: "Cancel feeding"
 
 #### `get_feeding_history`
-Get feeding history for a child within a date range (defaults to last 7 days).
+Get feeding history for a child within a date range (defaults to last 7 days). Covers breastfeeding, bottles, and solid food meals. `mode` tells them apart, and meals include their `foods`, `reaction` and `notes`.
 
 **Parameters**:
 - `child_uid` (string, required): The child's unique identifier
@@ -268,8 +268,6 @@ Log a solid food meal. Supports retroactive logging with optional timestamp.
 - `timestamp` (string, optional): Timestamp in ISO format for retroactive logging. If not provided, uses current time.
 
 **Food names**: A name that matches one of the child's custom foods or Huckleberry's food catalog (ignoring case) uses that food. Any other name is added to the child's custom foods in Huckleberry.
-
-**Note**: `get_feeding_history` lists meals without their foods, as entries with zero duration.
 
 **Example**: "Log lunch at noon: half a banana and some oatmeal"
 
@@ -304,14 +302,12 @@ Log a potty (toilet training) event. Supports retroactive logging with optional 
 - `mode` (string): What came out ("pee", "poo", "both"). Required unless `result` is "satButDry".
 - `pee_amount`, `poo_amount`, `color`, `consistency`, `notes`, `timestamp` (optional): Same as for `log_diaper`
 
-**Note**: `get_diaper_history` lists potty events too, and doesn't tell them apart from diaper changes.
-
 **Examples**:
 - "She peed in the potty at 10am"
 - "Log a potty accident, poo"
 
 #### `get_diaper_history`
-Get diaper change history for a child within a date range (defaults to last 7 days).
+Get diaper change and potty event history for a child within a date range (defaults to last 7 days). Potty events have `is_potty` set to true and a `result`.
 
 **Parameters**:
 - `child_uid` (string, required): The child's unique identifier

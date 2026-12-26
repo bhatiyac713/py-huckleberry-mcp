@@ -6,7 +6,13 @@ from typing import Any, Dict, List, Optional
 from datetime import datetime, timezone, timedelta
 from ..auth import get_authenticated_api
 from .children import validate_child_uid
-from ..utils import iso_to_timestamp, iso_datetime_to_timestamp, timestamp_to_local_iso, update_last_event
+from ..utils import (
+    get_intervals,
+    iso_datetime_to_timestamp,
+    iso_to_timestamp,
+    timestamp_to_local_iso,
+    update_last_event,
+)
 
 
 def _validate_details(
@@ -275,7 +281,7 @@ async def get_diaper_history(
     end_date: Optional[str] = None
 ) -> List[Dict[str, Any]]:
     """
-    Get diaper change history for a child.
+    Get diaper change and potty event history for a child.
 
     Args:
         child_uid: The child's unique identifier (from list_children)
@@ -284,8 +290,10 @@ async def get_diaper_history(
 
     Returns:
         List of dicts, each containing:
-        - timestamp (str): Diaper change time in local ISO format
-        - mode (str): Diaper mode ("pee", "poo", "both", or "dry")
+        - timestamp (str): Event time in local ISO format
+        - mode (str): What came out ("pee", "poo", "both", or "dry")
+        - is_potty (bool): True for a potty event, False for a diaper change
+        - result (str | None): Potty result ("wentPotty", "satButDry", or "accident"), None for a diaper change
         - color (str | None): Poo color if recorded, None otherwise
         - consistency (str | None): Poo consistency if recorded, None otherwise
         - notes (str | None): Notes if recorded, None otherwise
@@ -311,8 +319,8 @@ async def get_diaper_history(
         else:
             end_timestamp = iso_to_timestamp(end_date, user_timezone)
 
-        # Use get_diaper_intervals
-        intervals = api.get_diaper_intervals(child_uid, start_timestamp, end_timestamp)
+        diaper_ref = api._get_firestore_client().collection("diaper").document(child_uid)
+        intervals = get_intervals(diaper_ref, start_timestamp, end_timestamp)
 
         result = []
         for interval in intervals:
@@ -322,6 +330,8 @@ async def get_diaper_history(
             result.append({
                 "timestamp": timestamp,
                 "mode": interval.get("mode"),
+                "is_potty": bool(interval.get("isPotty")),
+                "result": interval.get("howItHappened"),
                 "color": interval.get("color"),
                 "consistency": interval.get("consistency"),
                 "notes": interval.get("notes"),
