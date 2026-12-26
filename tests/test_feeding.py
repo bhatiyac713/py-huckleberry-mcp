@@ -373,3 +373,24 @@ async def test_get_feeding_history_meal(mock_api):
     assert meal["reaction"] == "LOVED"
     assert meal["notes"] == "Lunch"
     assert (bottle["mode"], bottle["foods"], bottle["reaction"]) == ("bottle", None, None)
+
+
+@pytest.mark.parametrize("kwargs, left, right", [
+    ({"left_duration_minutes": 10, "right_duration_minutes": 15}, 10, 15),
+    ({"end_time": "2024-01-01T10:20:00", "last_side": "left"}, 20, 0),
+])
+async def test_logged_breastfeeding_reads_back(mock_api, kwargs, left, right):
+    """Test that durations are stored in seconds, like the app's timer, and read back in minutes."""
+    with patch("huckleberry_mcp.tools.feeding.get_authenticated_api", return_value=mock_api), \
+         patch("huckleberry_mcp.tools.children.get_authenticated_api", return_value=mock_api):
+        result = await feeding.log_breastfeeding("child1", "2024-01-01T10:00:00", **kwargs)
+
+        feed_doc = mock_api._get_firestore_client().collection("feed").document("child1")
+        written = feed_doc.collection("intervals").document("x").set.call_args.args[0]
+        set_intervals(mock_api, single=[written])
+        [event] = await feeding.get_feeding_history("child1", "2024-01-01", "2024-01-02")
+
+    assert (written["leftDuration"], written["rightDuration"]) == (left * 60, right * 60)
+    assert feed_doc.update.call_args.args[0]["prefs.lastNursing"]["duration"] == (left + right) * 60
+    assert (event["left_duration_minutes"], event["right_duration_minutes"]) == (left, right)
+    assert result["total_duration_minutes"] == left + right
