@@ -4,6 +4,7 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 from zoneinfo import ZoneInfo
 from huckleberry_mcp.tools import feeding
+from .conftest import set_intervals
 
 
 @pytest.fixture
@@ -17,7 +18,6 @@ def mock_api():
     api.switch_feeding_side = MagicMock()  # Synchronous, not async
     api.complete_feeding = MagicMock()  # Synchronous, not async
     api.cancel_feeding = MagicMock()  # Synchronous, not async
-    api.get_feed_intervals = MagicMock(return_value=[])  # Synchronous, not async
     api._timezone = ZoneInfo("America/New_York")  # EST/EDT timezone
     api._get_timezone_offset_minutes = MagicMock(return_value=-300.0)  # EST offset
 
@@ -80,14 +80,12 @@ async def test_switch_feeding_side_success(mock_api):
 @pytest.mark.asyncio
 async def test_get_feeding_history(mock_api):
     """Test getting feeding history."""
-    # Mock get_feed_intervals to return intervals with 'start' timestamp
     # Backend returns duration in seconds
-    mock_api.get_feed_intervals = MagicMock(return_value=[
+    set_intervals(mock_api, single=[
         {
             "start": 1704103200,  # Unix timestamp
             "leftDuration": 600,  # 600 seconds = 10 minutes
             "rightDuration": 900,  # 900 seconds = 15 minutes
-            "is_multi_entry": False
         }
     ])
 
@@ -217,16 +215,14 @@ async def test_log_breastfeeding_invalid_last_side(mock_api):
 @pytest.mark.asyncio
 async def test_get_feeding_history_multi_entry(mock_api):
     """Test getting feeding history with multi-entry (seconds conversion)."""
-    # Mock get_feed_intervals to return multi-entry intervals
     # Backend returns duration in seconds for multi-entry
-    mock_api.get_feed_intervals = MagicMock(return_value=[
+    set_intervals(mock_api, multi=[[
         {
             "start": 1704103200,  # Unix timestamp
             "leftDuration": 600,  # 600 seconds = 10 minutes
             "rightDuration": 900,  # 900 seconds = 15 minutes
-            "is_multi_entry": True
         }
-    ])
+    ]])
 
     with patch("huckleberry_mcp.tools.feeding.get_authenticated_api", return_value=mock_api), \
          patch("huckleberry_mcp.tools.children.get_authenticated_api", return_value=mock_api):
@@ -350,3 +346,30 @@ async def test_log_bottle_feeding_negative_amount(mock_api):
 
         with pytest.raises(ValueError, match="Amount must be a positive number"):
             await feeding.log_bottle_feeding("child1", amount=-2.5)
+
+
+async def test_get_feeding_history_meal(mock_api):
+    """Test that a solid food meal reads back with its foods."""
+    set_intervals(mock_api, single=[
+        {
+            "start": 1704103200,
+            "mode": "solids",
+            "foods": {
+                "c1": {"id": "c1", "created_name": "Banana", "source": "curated", "amount": "half"},
+                "u1": {"id": "u1", "created_name": "Soup", "source": "custom"},
+            },
+            "reactions": {"MEH": False, "LOVED": True},
+            "notes": "Lunch",
+        },
+        {"start": 1704106800, "mode": "bottle", "amount": 4, "units": "oz"},
+    ])
+
+    with patch("huckleberry_mcp.tools.feeding.get_authenticated_api", return_value=mock_api), \
+         patch("huckleberry_mcp.tools.children.get_authenticated_api", return_value=mock_api):
+        meal, bottle = await feeding.get_feeding_history("child1", "2024-01-01", "2024-01-02")
+
+    assert meal["mode"] == "solids"
+    assert meal["foods"] == [{"name": "Banana", "amount": "half"}, {"name": "Soup", "amount": None}]
+    assert meal["reaction"] == "LOVED"
+    assert meal["notes"] == "Lunch"
+    assert (bottle["mode"], bottle["foods"], bottle["reaction"]) == ("bottle", None, None)

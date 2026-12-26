@@ -2,6 +2,8 @@
 
 from datetime import datetime, timezone
 
+from google.cloud import firestore
+
 
 def iso_to_timestamp(iso_date: str, user_timezone=None) -> int:
     """Convert ISO date string (YYYY-MM-DD) to Unix timestamp.
@@ -65,3 +67,66 @@ def timestamp_to_local_iso(timestamp: float, user_timezone=None) -> str:
     if user_timezone:
         dt = dt.astimezone(user_timezone)
     return dt.isoformat()
+
+
+def update_last_event(doc_ref, field: str, event: dict, updated_at: float) -> None:
+    """Record an event as the child's latest of its kind, which the app shows on its home screen.
+
+    Does nothing if a later event is already recorded, so logging a past event doesn't hide it.
+
+    Args:
+        doc_ref: Firestore document that holds the child's `prefs`
+        field: Name of the summary in `prefs`, such as "lastPotty"
+        event: Summary to store. Its `start` is the event's Unix timestamp
+        updated_at: Unix timestamp of this change
+    """
+    prefs = (doc_ref.get().to_dict() or {}).get("prefs") or {}
+    last_start = (prefs.get(field) or {}).get("start")
+    if last_start is not None and last_start > event["start"]:
+        return
+
+    # Merging by field path replaces the old summary whole, and creates the document if it's missing.
+    doc_ref.set(
+        {"prefs": {field: event, "timestamp": {"seconds": updated_at}, "local_timestamp": updated_at}},
+        merge=[f"prefs.{field}", "prefs.timestamp", "prefs.local_timestamp"],
+    )
+
+
+def get_intervals(doc_ref, start_timestamp: int, end_timestamp: int) -> list[dict]:
+    """Read a child's logged events in a date range, with every field that Huckleberry stores.
+
+    Replaces get_feed_intervals and get_diaper_intervals of huckleberry-api 0.1.x, which drop the potty and
+    solid food fields, and return an incomplete list instead of failing when a query fails.
+
+    Args:
+        doc_ref: The child's Firestore document in "feed" or "diaper"
+        start_timestamp: Start of the range (Unix timestamp), inclusive
+        end_timestamp: End of the range (Unix timestamp), exclusive
+
+    Returns:
+        Stored events by start time, each with an added `is_multi_entry` flag
+    """
+    intervals_ref = doc_ref.collection("intervals")
+    events = []
+
+    single_docs = (
+        intervals_ref.where(filter=firestore.FieldFilter("start", ">=", start_timestamp))
+        .where(filter=firestore.FieldFilter("start", "<", end_timestamp))
+        .order_by("start")
+        .stream()
+    )
+    for doc in single_docs:
+        data = doc.to_dict() or {}
+        if data and not data.get("multi"):
+            events.append({**data, "is_multi_entry": False})
+
+    # Some events are batched into one document, which can't be queried by date.
+    for doc in intervals_ref.where(filter=firestore.FieldFilter("multi", "==", True)).stream():
+        entries = (doc.to_dict() or {}).get("data")
+        if not isinstance(entries, dict):
+            continue
+        for entry in entries.values():
+            if isinstance(entry, dict) and "start" in entry and start_timestamp <= entry["start"] < end_timestamp:
+                events.append({**entry, "is_multi_entry": True})
+
+    return sorted(events, key=lambda event: event["start"])

@@ -7,6 +7,7 @@ from fastmcp import FastMCP
 from huckleberry_mcp.tools.children import register_children_tools
 from huckleberry_mcp.tools.sleep import register_sleep_tools
 from huckleberry_mcp.tools.feeding import register_feeding_tools
+from huckleberry_mcp.tools.meal import register_meal_tools
 from huckleberry_mcp.tools.diaper import register_diaper_tools
 from huckleberry_mcp.tools.growth import register_growth_tools
 
@@ -18,6 +19,7 @@ mcp = FastMCP("huckleberry-mcp")
 register_children_tools(mcp)
 register_sleep_tools(mcp)
 register_feeding_tools(mcp)
+register_meal_tools(mcp)
 register_diaper_tools(mcp)
 register_growth_tools(mcp)
 
