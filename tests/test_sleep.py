@@ -4,6 +4,7 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock, patch, Mock
 from zoneinfo import ZoneInfo
 from huckleberry_mcp.tools import sleep
+from .conftest import set_intervals
 
 
 @pytest.fixture
@@ -16,7 +17,6 @@ def mock_api():
     api.resume_sleep = MagicMock()  # Synchronous, not async
     api.complete_sleep = MagicMock()  # Synchronous, not async
     api.cancel_sleep = MagicMock()  # Synchronous, not async
-    api.get_sleep_intervals = MagicMock(return_value=[])  # Synchronous, not async
     api._get_timezone_offset_minutes = MagicMock(return_value=-300.0)  # EST offset
     api._timezone = ZoneInfo("America/New_York")  # EST/EDT timezone
 
@@ -108,12 +108,9 @@ async def test_cancel_sleep_success(mock_api):
 @pytest.mark.asyncio
 async def test_get_sleep_history(mock_api):
     """Test getting sleep history."""
-    # Mock get_sleep_intervals to return intervals with 'start', 'end', 'duration'
-    # Backend returns duration in seconds
-    mock_api.get_sleep_intervals = MagicMock(return_value=[
+    set_intervals(mock_api, single=[
         {
-            "start": 1704103200,  # Unix timestamp
-            "end": 1704110400,
+            "start": 1704103200,  # 2024-01-01T05:00:00 in New York
             "duration": 120  # Backend returns seconds
         }
     ])
@@ -125,6 +122,8 @@ async def test_get_sleep_history(mock_api):
 
         assert len(result) == 1
         assert result[0]["duration_minutes"] == 2  # 120 seconds / 60 = 2 minutes
+        assert result[0]["end_time"] == "2024-01-01T05:02:00-05:00"
+        assert result[0]["interval_id"] == "single0"
 
 
 @pytest.mark.asyncio

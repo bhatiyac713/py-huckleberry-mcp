@@ -20,7 +20,15 @@ from typing import Any, Dict, List, Optional
 from datetime import datetime, timezone, timedelta
 from ..auth import get_authenticated_api
 from .children import validate_child_uid
-from ..utils import iso_to_timestamp, iso_datetime_to_timestamp, timestamp_to_local_iso
+from ..entries import EntryKind, find_entry, pick, save_entry
+from ..utils import get_intervals, iso_to_timestamp, iso_datetime_to_timestamp, timestamp_to_local_iso
+
+SLEEP = EntryKind(
+    label="sleep",
+    collection="sleep",
+    matches=lambda entry: "duration" in entry,
+    summarize=lambda entry: {"lastSleep": pick(entry, "start", "duration", "offset")},
+)
 
 
 async def log_sleep(
@@ -153,6 +161,79 @@ async def log_sleep(
         raise
     except Exception as e:
         raise Exception(f"Failed to log sleep: {str(e)}")
+
+
+async def update_sleep(
+    child_uid: str,
+    interval_id: str,
+    start_time: Optional[str] = None,
+    end_time: Optional[str] = None,
+    duration_minutes: Optional[int] = None
+) -> Dict[str, Any]:
+    """
+    Correct a sleep session that was already logged. Values that are left out stay as they are.
+
+    Changing only start_time keeps the end time, so the duration changes. To move the whole session,
+    pass its end_time or duration_minutes too.
+
+    Args:
+        child_uid: The child's unique identifier (from list_children)
+        interval_id: The entry to change (from get_sleep_history, or returned when it was logged)
+        start_time: New start time in ISO format (optional)
+        end_time: New end time in ISO format (optional). Can't be combined with duration_minutes.
+        duration_minutes: New duration in minutes, counted from the start time (optional)
+
+    Returns:
+        Dict with keys, all showing the entry after the change:
+        - success (bool): True if the entry was changed
+        - message (str): Human-readable confirmation
+        - start_time (str): Start time in local ISO format
+        - end_time (str): End time in local ISO format
+        - duration_minutes (int): Total sleep duration in minutes
+        - interval_id (str): Unique identifier for this sleep record
+
+    Raises:
+        ValueError: If the entry isn't found, nothing is changed, both end_time and duration_minutes are
+            given, or the end isn't after the start
+        Exception: When API fails
+    """
+    try:
+        await validate_child_uid(child_uid)
+        if end_time is not None and duration_minutes is not None:
+            raise ValueError("Provide either end_time or duration_minutes, not both")
+
+        api = await get_authenticated_api()
+        user_timezone = api._timezone
+        entry = find_entry(api, child_uid, SLEEP, interval_id)
+
+        if start_time is None and end_time is None and duration_minutes is None:
+            raise ValueError("Provide at least one value to change")
+        start = entry.data["start"]
+        end = start + entry.data["duration"]
+        if start_time is not None:
+            start = iso_datetime_to_timestamp(start_time, user_timezone)
+        if end_time is not None:
+            end = iso_datetime_to_timestamp(end_time, user_timezone)
+        elif duration_minutes is not None:
+            end = start + duration_minutes * 60
+        if end <= start:
+            raise ValueError("The sleep must end after it starts. To move a whole session, pass its end_time too")
+
+        updated = save_entry(api, child_uid, SLEEP, entry, {"start": start, "duration": end - start})
+
+        return {
+            "success": True,
+            "message": f"Sleep updated for child {child_uid}",
+            "start_time": timestamp_to_local_iso(updated["start"], user_timezone),
+            "end_time": timestamp_to_local_iso(updated["start"] + updated["duration"], user_timezone),
+            "duration_minutes": int(updated["duration"] // 60),
+            "interval_id": interval_id
+        }
+
+    except ValueError:
+        raise
+    except Exception as e:
+        raise Exception(f"Failed to update sleep: {str(e)}")
 
 
 async def start_sleep(child_uid: str) -> Dict[str, Any]:
@@ -372,6 +453,7 @@ async def get_sleep_history(
         - start_time (str): Sleep start time in local ISO format
         - end_time (str | None): Sleep end time in local ISO format, None if ongoing
         - duration_minutes (int): Total sleep duration in minutes
+        - interval_id (str): Unique identifier for this sleep record, for update_sleep
 
     Raises:
         Exception: When API fails
@@ -394,19 +476,24 @@ async def get_sleep_history(
         else:
             end_timestamp = iso_to_timestamp(end_date, user_timezone)
 
-        # Use get_sleep_intervals which returns list of dicts with 'start', 'end', 'duration'
-        intervals = api.get_sleep_intervals(child_uid, start_timestamp, end_timestamp)
+        sleep_ref = api._get_firestore_client().collection("sleep").document(child_uid)
+        intervals = get_intervals(sleep_ref, start_timestamp, end_timestamp)
 
         result = []
         for interval in intervals:
             # Convert timestamps to ISO format in user's timezone
             start_time = timestamp_to_local_iso(interval["start"], user_timezone)
-            end_time = timestamp_to_local_iso(interval["end"], user_timezone) if "end" in interval else None
+            # Only the start and the duration in seconds are stored
+            duration = interval.get("duration")
+            end_time = (
+                timestamp_to_local_iso(interval["start"] + duration, user_timezone) if duration is not None else None
+            )
 
             result.append({
                 "start_time": start_time,
                 "end_time": end_time,
-                "duration_minutes": interval.get("duration", 0) // 60,  # Convert backend seconds to user minutes
+                "duration_minutes": (duration or 0) // 60,
+                "interval_id": interval["interval_id"],
             })
 
         return result
@@ -418,6 +505,7 @@ async def get_sleep_history(
 def register_sleep_tools(mcp):
     """Register sleep tracking tools with FastMCP instance."""
     mcp.tool()(log_sleep)
+    mcp.tool()(update_sleep)
     mcp.tool()(start_sleep)
     mcp.tool()(pause_sleep)
     mcp.tool()(resume_sleep)

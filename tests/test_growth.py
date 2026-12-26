@@ -4,6 +4,7 @@ import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 from zoneinfo import ZoneInfo
 from huckleberry_mcp.tools import growth
+from .conftest import set_intervals
 
 
 @pytest.fixture
@@ -17,7 +18,6 @@ def mock_api():
         "height_units": "cm",
         "head_units": "hcm"
     })  # Synchronous, not async
-    api.get_health_entries = MagicMock(return_value=[])  # Synchronous, not async
     api._timezone = ZoneInfo("America/New_York")  # EST/EDT timezone
     api._get_timezone_offset_minutes = MagicMock(return_value=-300.0)  # EST offset
 
@@ -149,9 +149,11 @@ async def test_get_latest_growth_no_data(mock_api):
 @pytest.mark.asyncio
 async def test_get_growth_history(mock_api):
     """Test getting growth history."""
-    mock_api.get_health_entries = MagicMock(return_value=[
+    set_intervals(mock_api, single=[
+        {"start": 1704103100, "mode": "medication", "amount": 5},  # Stored in the same place
         {
             "start": 1704103200,  # Unix timestamp
+            "mode": "growth",
             "weight": 10.5,
             "height": 24.0,
             "head": 16.5
@@ -167,6 +169,7 @@ async def test_get_growth_history(mock_api):
         assert result[0]["weight"] == 10.5
         assert result[0]["height"] == 24.0
         assert result[0]["head"] == 16.5
+        assert result[0]["interval_id"] == "single1"
 
 
 @pytest.mark.asyncio

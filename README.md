@@ -12,6 +12,7 @@ A Model Context Protocol (MCP) server built with FastMCP that interfaces with th
 - **Meal Logging**: Record solid food meals with foods, amounts, and reactions
 - **Potty Logging**: Record toilet training events, separate from diaper changes
 - **Diaper Logging**: Record diaper changes with type, amount, color, and consistency details
+- **Corrections**: Edit any logged entry: sleep, feedings, meals, diapers, potty events, and growth
 - **Growth Tracking**: Log and retrieve weight, height, and head circumference measurements
 
 ## Prerequisites
@@ -47,13 +48,13 @@ This server uses the [FastMCP](https://github.com/jlowin/fastmcp) framework for 
 - Built-in error handling and protocol compliance
 - Support for multiple transport types (STDIO, HTTP)
 
-The server implements 25 tools across 6 categories:
+The server implements 32 tools across 6 categories:
 - Child Management (2 tools)
-- Sleep Tracking (7 tools)
-- Feeding Tracking (9 tools)
-- Meal Tracking (1 tool)
-- Diaper and Potty Tracking (3 tools)
-- Growth Tracking (3 tools)
+- Sleep Tracking (8 tools)
+- Feeding Tracking (11 tools)
+- Meal Tracking (2 tools)
+- Diaper and Potty Tracking (5 tools)
+- Growth Tracking (4 tools)
 
 All tools use lazy authentication - credentials are validated on first tool use rather than at server startup.
 
@@ -356,6 +357,26 @@ Get growth measurement history for a child within a date range (defaults to last
 **Important**: The `end_date` is exclusive. To get data for a single day (e.g., Jan 30), set `start_date='2026-01-30'` and `end_date='2026-01-31'`.
 
 **Example**: "Show me growth history for the last month"
+
+### Correcting Logged Entries
+
+Each update tool takes the `child_uid` and the entry's `interval_id`, which the log and history tools return. Values that are left out stay as they are. If the entry is the latest of its kind, the summary on the app's home screen is updated too.
+
+| Tool | What it can change |
+|------|--------------------|
+| `update_sleep` | `start_time`, and `end_time` or `duration_minutes`. Changing only `start_time` keeps the end time. |
+| `update_breastfeeding` | `start_time`, `left_duration_minutes`, `right_duration_minutes`, `last_side`. Changing only `start_time` keeps the durations. |
+| `update_bottle_feeding` | `amount`, `units`, `bottle_type`, `timestamp`. Changing `units` doesn't convert the amount. |
+| `update_meal` | `foods` (the complete new list), `reaction`, `notes`, `timestamp` |
+| `update_diaper` | `mode`, `pee_amount`, `poo_amount`, `color`, `consistency`, `diaper_rash`, `notes`, `timestamp` |
+| `update_potty` | `result`, `mode`, `pee_amount`, `poo_amount`, `color`, `consistency`, `notes`, `timestamp` |
+| `update_growth` | `weight`, `height`, `head`, `units`, `timestamp`. `units` defaults to the entry's own. |
+
+For meals, diapers and potty events, an empty string removes an optional detail, such as the notes. A new diaper or potty `mode` removes the details that no longer fit it.
+
+**Examples**:
+- "The nap actually started at 1:40pm, not 1:44pm"
+- "That last bottle was 5 oz, not 4"
 
 ## Usage Examples
 
