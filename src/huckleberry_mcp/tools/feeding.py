@@ -22,7 +22,9 @@ from datetime import datetime, timezone, timedelta
 from ..auth import get_authenticated_api
 from .children import validate_child_uid
 from ..entries import EntryKind, find_entry, pick, save_entry
-from ..utils import get_intervals, iso_to_timestamp, iso_datetime_to_timestamp, timestamp_to_local_iso
+from ..utils import (
+    get_intervals, iso_to_timestamp, iso_datetime_to_timestamp, timer_start_to_timestamp, timestamp_to_local_iso
+)
 
 VALID_BOTTLE_TYPES = ["Formula", "Breast Milk", "Mixed"]
 VALID_BOTTLE_UNITS = ["oz", "ml"]
@@ -479,7 +481,7 @@ async def update_breastfeeding(
         raise Exception(f"Failed to update breastfeeding: {str(e)}")
 
 
-async def start_breastfeeding(child_uid: str, side: str) -> Dict[str, Any]:
+async def start_breastfeeding(child_uid: str, side: str, start_time: Optional[str] = None) -> Dict[str, Any]:
     """
     Begin a breastfeeding tracking session.
 
@@ -489,6 +491,9 @@ async def start_breastfeeding(child_uid: str, side: str) -> Dict[str, Any]:
     Args:
         child_uid: The child's unique identifier (from list_children)
         side: Which side to start on ("left" or "right")
+        start_time: When the feeding began, in ISO format (e.g., "2026-01-30T14:30:00"), if it already began.
+                    The time since then counts toward `side`. Can't be in the future.
+                    Defaults to current time if not provided.
 
     Returns:
         Dict with keys:
@@ -498,7 +503,7 @@ async def start_breastfeeding(child_uid: str, side: str) -> Dict[str, Any]:
         - timestamp (str): Session start time in local ISO format
 
     Raises:
-        ValueError: If side is not "left" or "right", or child_uid is invalid
+        ValueError: If side is not "left" or "right", child_uid is invalid, or start_time is invalid or in the future
         Exception: If a feeding session is already active for this child, or API fails
     """
     try:
@@ -511,14 +516,20 @@ async def start_breastfeeding(child_uid: str, side: str) -> Dict[str, Any]:
 
         api = await get_authenticated_api()
 
+        start = time.time() if start_time is None else timer_start_to_timestamp(start_time, api._timezone)
+
         # Start feeding timer
         api.start_feeding(child_uid, side=side.lower())
+        if start_time is not None:
+            # The library always starts at the current time. Feeding timers store seconds, unlike sleep timers.
+            feed_ref = api._get_firestore_client().collection("feed").document(child_uid)
+            feed_ref.update({"timer.feedStartTime": start, "timer.timerStartTime": start})
 
         return {
             "success": True,
             "message": f"Breastfeeding started on {side} side for child {child_uid}",
             "side": side.lower(),
-            "timestamp": timestamp_to_local_iso(time.time(), api._timezone)
+            "timestamp": timestamp_to_local_iso(start, api._timezone)
         }
 
     except ValueError as e:

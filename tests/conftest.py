@@ -68,7 +68,11 @@ class FakeDocument:
     def collection(self, name):
         return FakeQuery(self.db, f"{self.path}/{name}")
 
-    def get(self):
+    @property
+    def exists(self):
+        return self.path in self.db.docs
+
+    def get(self, timeout=None):
         return self
 
     def to_dict(self):

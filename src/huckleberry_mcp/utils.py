@@ -1,5 +1,6 @@
 """Shared utility functions for Huckleberry MCP server."""
 
+import time
 from datetime import datetime, timezone
 
 from google.cloud import firestore
@@ -50,6 +51,25 @@ def iso_datetime_to_timestamp(iso_datetime: str, user_timezone=None) -> int:
             dt = dt.replace(tzinfo=timezone.utc)
 
     return int(dt.timestamp())
+
+
+def timer_start_to_timestamp(start_time: str, user_timezone=None) -> int:
+    """Convert the ISO start time of a running timer to a Unix timestamp. It can't be in the future.
+
+    Args:
+        start_time: ISO datetime string, read like in `iso_datetime_to_timestamp`
+        user_timezone: ZoneInfo object representing user's timezone
+
+    Returns:
+        Unix timestamp in seconds
+
+    Raises:
+        ValueError: If start_time is invalid or in the future
+    """
+    timestamp = iso_datetime_to_timestamp(start_time, user_timezone)
+    if timestamp > time.time():
+        raise ValueError(f"start_time {timestamp_to_local_iso(timestamp, user_timezone)} is in the future")
+    return timestamp
 
 
 def timestamp_to_local_iso(timestamp: float, user_timezone=None) -> str:

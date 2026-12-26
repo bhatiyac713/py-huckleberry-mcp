@@ -125,8 +125,11 @@ Begin a sleep tracking session for a child using real-time timer.
 
 **Parameters**:
 - `child_uid` (string, required): The child's unique identifier
+- `start_time` (string, optional): When the sleep began, in ISO format, if it already began. Same timezone handling as `log_sleep`. Can't be in the future. Defaults to now.
 
-**Example**: "Start a sleep session for Alice"
+**Examples**:
+- "Start a sleep session for Alice"
+- "Alice fell asleep 10 minutes ago, start the timer from then"
 
 #### `pause_sleep`
 Pause an active sleep tracking session.
@@ -201,6 +204,7 @@ Begin a breastfeeding tracking session using real-time timer.
 **Parameters**:
 - `child_uid` (string, required): The child's unique identifier
 - `side` (string, required): Which side to start on ("left" or "right")
+- `start_time` (string, optional): When the feeding began, in ISO format, if it already began. The time since then counts toward `side`. Can't be in the future. Defaults to now.
 
 **Example**: "Start breastfeeding on the left side"
 

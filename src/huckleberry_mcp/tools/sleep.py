@@ -21,7 +21,9 @@ from datetime import datetime, timezone, timedelta
 from ..auth import get_authenticated_api
 from .children import validate_child_uid
 from ..entries import EntryKind, find_entry, pick, save_entry
-from ..utils import get_intervals, iso_to_timestamp, iso_datetime_to_timestamp, timestamp_to_local_iso
+from ..utils import (
+    get_intervals, iso_to_timestamp, iso_datetime_to_timestamp, timer_start_to_timestamp, timestamp_to_local_iso
+)
 
 SLEEP = EntryKind(
     label="sleep",
@@ -236,7 +238,7 @@ async def update_sleep(
         raise Exception(f"Failed to update sleep: {str(e)}")
 
 
-async def start_sleep(child_uid: str) -> Dict[str, Any]:
+async def start_sleep(child_uid: str, start_time: Optional[str] = None) -> Dict[str, Any]:
     """
     Begin a sleep tracking session.
 
@@ -245,6 +247,8 @@ async def start_sleep(child_uid: str) -> Dict[str, Any]:
 
     Args:
         child_uid: The child's unique identifier (from list_children)
+        start_time: When the sleep began, in ISO format (e.g., "2026-01-30T14:30:00"), if it already began.
+                    Can't be in the future. Defaults to current time if not provided.
 
     Returns:
         Dict with keys:
@@ -253,20 +257,26 @@ async def start_sleep(child_uid: str) -> Dict[str, Any]:
         - timestamp (str): Session start time in local ISO format
 
     Raises:
-        ValueError: If child_uid is invalid
+        ValueError: If child_uid is invalid, or start_time is invalid or in the future
         Exception: If a sleep session is already active for this child, or API fails
     """
     try:
         await validate_child_uid(child_uid)
         api = await get_authenticated_api()
 
+        start = time.time() if start_time is None else timer_start_to_timestamp(start_time, api._timezone)
+
         # Start sleep timer
         api.start_sleep(child_uid)
+        if start_time is not None:
+            # The library always starts at the current time. Sleep timers store milliseconds.
+            sleep_ref = api._get_firestore_client().collection("sleep").document(child_uid)
+            sleep_ref.update({"timer.timerStartTime": start * 1000})
 
         return {
             "success": True,
             "message": f"Sleep tracking started for child {child_uid}",
-            "timestamp": timestamp_to_local_iso(time.time(), api._timezone)
+            "timestamp": timestamp_to_local_iso(start, api._timezone)
         }
 
     except ValueError as e:
