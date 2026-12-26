@@ -21,7 +21,37 @@ from typing import Any, Dict, List, Optional
 from datetime import datetime, timezone, timedelta
 from ..auth import get_authenticated_api
 from .children import validate_child_uid
+from ..entries import EntryKind, find_entry, pick, save_entry
 from ..utils import get_intervals, iso_to_timestamp, iso_datetime_to_timestamp, timestamp_to_local_iso
+
+VALID_BOTTLE_TYPES = ["Formula", "Breast Milk", "Mixed"]
+VALID_BOTTLE_UNITS = ["oz", "ml"]
+
+BOTTLE = EntryKind(
+    label="bottle feeding",
+    collection="feed",
+    matches=lambda entry: entry.get("mode") == "bottle",
+    # The summary names the amount and units differently than the entry does.
+    summarize=lambda entry: {
+        "lastBottle": {
+            **pick(entry, "mode", "start", "bottleType", "offset"),
+            "bottleAmount": entry.get("amount"),
+            "bottleUnits": entry.get("units"),
+        }
+    },
+)
+BREASTFEEDING = EntryKind(
+    label="breastfeeding",
+    collection="feed",
+    matches=lambda entry: entry.get("mode") == "breast",
+    summarize=lambda entry: {
+        "lastNursing": {
+            **pick(entry, "mode", "start", "leftDuration", "rightDuration", "offset"),
+            "duration": entry.get("leftDuration", 0) + entry.get("rightDuration", 0),
+        },
+        "lastSide": pick(entry, "start", "lastSide"),
+    },
+)
 
 
 async def log_bottle_feeding(
@@ -64,14 +94,12 @@ async def log_bottle_feeding(
         api = await get_authenticated_api()
 
         # Validate bottle_type
-        valid_types = ["Formula", "Breast Milk", "Mixed"]
-        if bottle_type not in valid_types:
-            raise ValueError(f"Invalid bottle_type '{bottle_type}'. Must be one of: {', '.join(valid_types)}")
+        if bottle_type not in VALID_BOTTLE_TYPES:
+            raise ValueError(f"Invalid bottle_type '{bottle_type}'. Must be one of: {', '.join(VALID_BOTTLE_TYPES)}")
 
         # Validate units
-        valid_units = ["oz", "ml"]
-        if units not in valid_units:
-            raise ValueError(f"Invalid units '{units}'. Must be one of: {', '.join(valid_units)}")
+        if units not in VALID_BOTTLE_UNITS:
+            raise ValueError(f"Invalid units '{units}'. Must be one of: {', '.join(VALID_BOTTLE_UNITS)}")
 
         # Validate amount
         if amount <= 0:
@@ -110,17 +138,8 @@ async def log_bottle_feeding(
         feed_ref.collection("intervals").document(interval_id).set(interval_data)
 
         # Update prefs.lastBottle (matching pattern from other feeding types)
-        last_bottle_data = {
-            "mode": "bottle",
-            "start": feed_timestamp,
-            "amount": amount,
-            "units": units,
-            "bottleType": bottle_type,
-            "offset": api._get_timezone_offset_minutes(),
-        }
-
         feed_ref.update({
-            "prefs.lastBottle": last_bottle_data,
+            "prefs.lastBottle": BOTTLE.summarize(interval_data)["lastBottle"],
             "prefs.timestamp": {"seconds": current_time},
             "prefs.local_timestamp": current_time,
         })
@@ -139,6 +158,81 @@ async def log_bottle_feeding(
         raise
     except Exception as e:
         raise Exception(f"Failed to log bottle feeding: {str(e)}")
+
+
+async def update_bottle_feeding(
+    child_uid: str,
+    interval_id: str,
+    amount: Optional[float] = None,
+    bottle_type: Optional[str] = None,
+    units: Optional[str] = None,
+    timestamp: Optional[str] = None
+) -> Dict[str, Any]:
+    """
+    Correct a bottle feeding that was already logged. Values that are left out stay as they are.
+
+    Args:
+        child_uid: The child's unique identifier (from list_children)
+        interval_id: The entry to change (from get_feeding_history, or returned when it was logged)
+        amount: New amount, in the entry's units unless units is given too (optional)
+        bottle_type: What was fed - one of "Formula", "Breast Milk", or "Mixed" (optional)
+        units: New units - "oz" or "ml" (optional). The amount isn't converted, so pass it too unless
+               only the units were wrong.
+        timestamp: New feeding time in ISO format (optional)
+
+    Returns:
+        Dict with keys, all showing the entry after the change:
+        - success (bool): True if the entry was changed
+        - message (str): Human-readable confirmation
+        - amount (float): Amount fed
+        - units (str): Measurement units
+        - bottle_type (str): Type of feeding
+        - timestamp (str): Feeding time in local ISO format
+        - interval_id (str): Unique identifier for this feeding record
+
+    Raises:
+        ValueError: If the entry isn't found, nothing is changed, or a value is invalid
+        Exception: When API fails
+    """
+    try:
+        await validate_child_uid(child_uid)
+        if bottle_type is not None and bottle_type not in VALID_BOTTLE_TYPES:
+            raise ValueError(f"Invalid bottle_type '{bottle_type}'. Must be one of: {', '.join(VALID_BOTTLE_TYPES)}")
+        if units is not None and units not in VALID_BOTTLE_UNITS:
+            raise ValueError(f"Invalid units '{units}'. Must be one of: {', '.join(VALID_BOTTLE_UNITS)}")
+        if amount is not None and amount <= 0:
+            raise ValueError("Amount must be a positive number")
+
+        api = await get_authenticated_api()
+        user_timezone = api._timezone
+        entry = find_entry(api, child_uid, BOTTLE, interval_id)
+
+        changes: Dict[str, Any] = {}
+        if amount is not None:
+            changes["amount"] = amount
+        if bottle_type is not None:
+            changes["bottleType"] = bottle_type
+        if units is not None:
+            changes["units"] = units
+        if timestamp is not None:
+            changes["start"] = iso_datetime_to_timestamp(timestamp, user_timezone)
+
+        updated = save_entry(api, child_uid, BOTTLE, entry, changes)
+
+        return {
+            "success": True,
+            "message": f"Bottle feeding updated for child {child_uid}",
+            "amount": updated.get("amount"),
+            "units": updated.get("units"),
+            "bottle_type": updated.get("bottleType"),
+            "timestamp": timestamp_to_local_iso(updated["start"], user_timezone),
+            "interval_id": interval_id
+        }
+
+    except ValueError:
+        raise
+    except Exception as e:
+        raise Exception(f"Failed to update bottle feeding: {str(e)}")
 
 
 async def log_breastfeeding(
@@ -295,6 +389,94 @@ async def log_breastfeeding(
         raise
     except Exception as e:
         raise Exception(f"Failed to log breastfeeding: {str(e)}")
+
+
+async def update_breastfeeding(
+    child_uid: str,
+    interval_id: str,
+    start_time: Optional[str] = None,
+    left_duration_minutes: Optional[int] = None,
+    right_duration_minutes: Optional[int] = None,
+    last_side: Optional[str] = None
+) -> Dict[str, Any]:
+    """
+    Correct a breastfeeding session that was already logged. Values that are left out stay as they are.
+
+    Changing only start_time moves the session, and keeps the time on each side.
+
+    Args:
+        child_uid: The child's unique identifier (from list_children)
+        interval_id: The entry to change (from get_feeding_history, or returned when it was logged)
+        start_time: New start time in ISO format (optional)
+        left_duration_minutes: New duration on left breast in minutes (optional)
+        right_duration_minutes: New duration on right breast in minutes (optional)
+        last_side: Which side finished on ("left" or "right") (optional)
+
+    Returns:
+        Dict with keys, all showing the entry after the change:
+        - success (bool): True if the entry was changed
+        - message (str): Human-readable confirmation
+        - start_time (str): Start time in local ISO format
+        - left_duration_minutes (int): Duration on left breast
+        - right_duration_minutes (int): Duration on right breast
+        - total_duration_minutes (int): Combined duration from both sides
+        - last_side (str): Which side finished on ("left" or "right")
+        - interval_id (str): Unique identifier for this feeding record
+
+    Raises:
+        ValueError: If the entry isn't found, nothing is changed, or a value is invalid
+        Exception: When API fails
+    """
+    try:
+        await validate_child_uid(child_uid)
+        if last_side is not None and last_side not in ["left", "right"]:
+            raise ValueError("Invalid last_side. Must be 'left' or 'right'")
+        if any(minutes is not None and minutes < 0 for minutes in (left_duration_minutes, right_duration_minutes)):
+            raise ValueError("Durations must not be negative")
+
+        api = await get_authenticated_api()
+        user_timezone = api._timezone
+        entry = find_entry(api, child_uid, BREASTFEEDING, interval_id)
+
+        # Huckleberry stores durations in seconds
+        changes: Dict[str, Any] = {}
+        if left_duration_minutes is not None:
+            changes["leftDuration"] = left_duration_minutes * 60.0
+        if right_duration_minutes is not None:
+            changes["rightDuration"] = right_duration_minutes * 60.0
+        if changes:
+            durations = {
+                side: changes.get(f"{side}Duration", entry.data.get(f"{side}Duration", 0)) for side in ("left", "right")
+            }
+            if not any(durations.values()):
+                raise ValueError("At least one side must have a duration")
+            # The session can't have finished on a side that no longer has any time.
+            if last_side is None and not durations.get(entry.data.get("lastSide")):
+                last_side = "right" if durations["right"] >= durations["left"] else "left"
+        if last_side is not None:
+            changes["lastSide"] = last_side
+        if start_time is not None:
+            changes["start"] = iso_datetime_to_timestamp(start_time, user_timezone)
+
+        updated = save_entry(api, child_uid, BREASTFEEDING, entry, changes)
+        left_seconds = updated.get("leftDuration", 0)
+        right_seconds = updated.get("rightDuration", 0)
+
+        return {
+            "success": True,
+            "message": f"Breastfeeding updated for child {child_uid}",
+            "start_time": timestamp_to_local_iso(updated["start"], user_timezone),
+            "left_duration_minutes": int(left_seconds // 60),
+            "right_duration_minutes": int(right_seconds // 60),
+            "total_duration_minutes": int((left_seconds + right_seconds) // 60),
+            "last_side": updated.get("lastSide"),
+            "interval_id": interval_id
+        }
+
+    except ValueError:
+        raise
+    except Exception as e:
+        raise Exception(f"Failed to update breastfeeding: {str(e)}")
 
 
 async def start_breastfeeding(child_uid: str, side: str) -> Dict[str, Any]:
@@ -572,10 +754,15 @@ async def get_feeding_history(
         - mode (str): Feeding type ("breast", "bottle", or "solids")
         - left_duration_minutes (int): Duration on left breast in minutes
         - right_duration_minutes (int): Duration on right breast in minutes
+        - amount (float | None): For a bottle, the amount fed. None otherwise
+        - units (str | None): For a bottle, the units of the amount ("oz" or "ml"). None otherwise
+        - bottle_type (str | None): For a bottle, what was fed. None otherwise
         - is_multi_entry (bool): True if this was a batch-logged entry
         - foods (list | None): For a meal, its foods, each with name and amount. None otherwise
         - reaction (str | None): Reaction to a meal ("LOVED", "MEH", "HATED", or "ALLERGIC") if recorded
         - notes (str | None): Notes if recorded, None otherwise
+        - interval_id (str): Unique identifier for this record, for update_breastfeeding,
+          update_bottle_feeding, or update_meal
 
     Raises:
         Exception: When API fails
@@ -623,10 +810,14 @@ async def get_feeding_history(
                 "mode": interval.get("mode"),
                 "left_duration_minutes": left_mins,
                 "right_duration_minutes": right_mins,
+                "amount": interval.get("amount"),
+                "units": interval.get("units"),
+                "bottle_type": interval.get("bottleType"),
                 "is_multi_entry": interval["is_multi_entry"],
                 "foods": foods,
                 "reaction": next((name for name, is_set in reactions.items() if is_set), None),
                 "notes": interval.get("notes"),
+                "interval_id": interval["interval_id"],
             })
 
         return result
@@ -639,6 +830,8 @@ def register_feeding_tools(mcp):
     """Register feeding tracking tools with FastMCP instance."""
     mcp.tool()(log_bottle_feeding)
     mcp.tool()(log_breastfeeding)
+    mcp.tool()(update_bottle_feeding)
+    mcp.tool()(update_breastfeeding)
     mcp.tool()(start_breastfeeding)
     mcp.tool()(pause_feeding)
     mcp.tool()(resume_feeding)

@@ -6,12 +6,30 @@ from typing import Any, Dict, List, Optional
 from datetime import datetime, timezone, timedelta
 from ..auth import get_authenticated_api
 from .children import validate_child_uid
+from ..entries import EntryKind, find_entry, pick, save_entry, set_or_clear
 from ..utils import (
     get_intervals,
     iso_datetime_to_timestamp,
     iso_to_timestamp,
     timestamp_to_local_iso,
     update_last_event,
+)
+
+VALID_MODES = ["pee", "poo", "both", "dry"]
+VALID_RESULTS = ["wentPotty", "satButDry", "accident"]
+AMOUNTS = {"little": 0.0, "medium": 50.0, "big": 100.0}
+
+DIAPER = EntryKind(
+    label="diaper",
+    collection="diaper",
+    matches=lambda entry: not entry.get("isPotty"),
+    summarize=lambda entry: {"lastDiaper": pick(entry, "start", "mode", "offset")},
+)
+POTTY = EntryKind(
+    label="potty",
+    collection="diaper",
+    matches=lambda entry: bool(entry.get("isPotty")),
+    summarize=lambda entry: {"lastPotty": pick(entry, "start", "mode", "offset")},
 )
 
 
@@ -22,7 +40,7 @@ def _validate_details(
     consistency: Optional[str]
 ) -> None:
     """Raise ValueError if a detail that diaper and potty events share is invalid."""
-    amounts = ["little", "medium", "big"]
+    amounts = list(AMOUNTS)
     for name, value, valid in [
         ("pee_amount", pee_amount, amounts),
         ("poo_amount", poo_amount, amounts),
@@ -41,13 +59,12 @@ def _build_details(
     consistency: Optional[str]
 ) -> Dict[str, Any]:
     """Build the interval fields that diaper and potty events share, leaving out unset ones."""
-    amount_map = {"little": 0.0, "medium": 50.0, "big": 100.0}
     details: Dict[str, Any] = {}
     quantity = {}
     if pee_amount:
-        quantity["pee"] = amount_map[pee_amount]
+        quantity["pee"] = AMOUNTS[pee_amount]
     if poo_amount:
-        quantity["poo"] = amount_map[poo_amount]
+        quantity["poo"] = AMOUNTS[poo_amount]
     if quantity:
         details["quantity"] = quantity
     if color:
@@ -55,6 +72,54 @@ def _build_details(
     if consistency:
         details["consistency"] = consistency
     return details
+
+
+def _detail_changes(
+    current: Dict[str, Any],
+    mode: Optional[str],
+    pee_amount: Optional[str],
+    poo_amount: Optional[str],
+    color: Optional[str],
+    consistency: Optional[str],
+    notes: Optional[str]
+) -> Dict[str, Any]:
+    """Build the changes to the fields that diaper and potty events share.
+
+    Leaves out None, and clears empty strings. If the mode changes, details that no longer fit it are cleared.
+    """
+    _validate_details(pee_amount, poo_amount, color, consistency)
+    changes: Dict[str, Any] = {}
+    if mode is not None:
+        changes["mode"] = mode
+    new_mode = mode or current.get("mode")
+    given = {"pee_amount": pee_amount, "poo_amount": poo_amount, "color": color, "consistency": consistency}
+
+    for name, value in given.items():
+        fits = new_mode in (("pee", "both") if name == "pee_amount" else ("poo", "both"))
+        if value and not fits:
+            raise ValueError(f"{name} doesn't apply to mode '{new_mode}'. Change the mode too")
+        if value is None and mode is not None and mode != current.get("mode") and not fits:
+            given[name] = ""
+
+    quantity = dict(current.get("quantity") or {})
+    for name, key in [("pee_amount", "pee"), ("poo_amount", "poo")]:
+        if given[name]:
+            quantity[key] = AMOUNTS[given[name]]
+        elif given[name] == "":
+            quantity.pop(key, None)
+    if given["pee_amount"] is not None or given["poo_amount"] is not None:
+        changes["quantity"] = set_or_clear(quantity)
+
+    for name, value in [("color", given["color"]), ("consistency", given["consistency"]), ("notes", notes)]:
+        if value is not None:
+            changes[name] = set_or_clear(value)
+    return changes
+
+
+def _amount_name(entry: Dict[str, Any], key: str) -> Optional[str]:
+    """Name of a stored pee or poo amount, None if not recorded."""
+    stored = (entry.get("quantity") or {}).get(key)
+    return next((name for name, value in AMOUNTS.items() if value == stored), None)
 
 
 async def log_diaper(
@@ -90,6 +155,7 @@ async def log_diaper(
         - color (str | None): Color if provided, None otherwise
         - consistency (str | None): Consistency if provided, None otherwise
         - timestamp (str): Logged time in local ISO format
+        - interval_id (str): Unique identifier for this diaper record
 
     Raises:
         ValueError: If mode, color, consistency, or amount values are invalid
@@ -98,10 +164,9 @@ async def log_diaper(
     try:
         await validate_child_uid(child_uid)
 
-        valid_modes = ["pee", "poo", "both", "dry"]
-        if mode not in valid_modes:
+        if mode not in VALID_MODES:
             raise ValueError(
-                f"Invalid mode '{mode}'. Must be one of: {', '.join(valid_modes)}"
+                f"Invalid mode '{mode}'. Must be one of: {', '.join(VALID_MODES)}"
             )
         _validate_details(pee_amount, poo_amount, color, consistency)
 
@@ -166,7 +231,8 @@ async def log_diaper(
             "mode": mode,
             "color": color,
             "consistency": consistency,
-            "timestamp": timestamp_to_local_iso(change_time, user_timezone)
+            "timestamp": timestamp_to_local_iso(change_time, user_timezone),
+            "interval_id": interval_id
         }
 
     except ValueError as e:
@@ -219,10 +285,9 @@ async def log_potty(
     try:
         await validate_child_uid(child_uid)
 
-        valid_results = ["wentPotty", "satButDry", "accident"]
-        if result not in valid_results:
+        if result not in VALID_RESULTS:
             raise ValueError(
-                f"Invalid result '{result}'. Must be one of: {', '.join(valid_results)}"
+                f"Invalid result '{result}'. Must be one of: {', '.join(VALID_RESULTS)}"
             )
         if result == "satButDry":
             if mode not in (None, "dry") or pee_amount or poo_amount or color or consistency:
@@ -275,6 +340,180 @@ async def log_potty(
         raise Exception(f"Failed to log potty event: {str(e)}")
 
 
+def _updated_response(entry: Dict[str, Any], interval_id: str, user_timezone) -> Dict[str, Any]:
+    """Describe a diaper or potty event after a change."""
+    return {
+        "mode": entry.get("mode"),
+        "pee_amount": _amount_name(entry, "pee"),
+        "poo_amount": _amount_name(entry, "poo"),
+        "color": entry.get("color"),
+        "consistency": entry.get("consistency"),
+        "notes": entry.get("notes"),
+        "timestamp": timestamp_to_local_iso(entry["start"], user_timezone),
+        "interval_id": interval_id
+    }
+
+
+async def update_diaper(
+    child_uid: str,
+    interval_id: str,
+    mode: Optional[str] = None,
+    pee_amount: Optional[str] = None,
+    poo_amount: Optional[str] = None,
+    color: Optional[str] = None,
+    consistency: Optional[str] = None,
+    diaper_rash: Optional[bool] = None,
+    notes: Optional[str] = None,
+    timestamp: Optional[str] = None
+) -> Dict[str, Any]:
+    """
+    Correct a diaper change that was already logged. Use update_potty for potty events.
+
+    Values that are left out stay as they are. Pass an empty string to remove an amount, the color, the
+    consistency, or the notes. If the mode changes, details that no longer fit it are removed.
+
+    Args:
+        child_uid: The child's unique identifier (from list_children)
+        interval_id: The entry to change (from get_diaper_history, or returned when it was logged)
+        mode: New mode - "pee", "poo", "both", or "dry" (optional)
+        pee_amount: New pee amount - "little", "medium", or "big" (optional)
+        poo_amount: New poo amount - "little", "medium", or "big" (optional)
+        color: New color of poo - "yellow", "brown", "black", "green", "red", or "gray" (optional)
+        consistency: New consistency of poo - "solid", "loose", "runny", "mucousy", "hard", "pebbles", or "diarrhea" (optional)
+        diaper_rash: Whether baby has diaper rash (optional)
+        notes: New notes, replacing the old ones (optional)
+        timestamp: New time in ISO format (optional)
+
+    Returns:
+        Dict with keys, all showing the entry after the change:
+        - success (bool): True if the entry was changed
+        - message (str): Human-readable confirmation
+        - mode (str): Mode ("pee", "poo", "both", or "dry")
+        - pee_amount, poo_amount, color, consistency, notes (str | None): Details, None if not recorded
+        - diaper_rash (bool): Whether diaper rash is recorded
+        - timestamp (str): Time in local ISO format
+        - interval_id (str): Unique identifier for this diaper record
+
+    Raises:
+        ValueError: If the entry isn't found, nothing is changed, or a value is invalid
+        Exception: When API fails
+    """
+    try:
+        await validate_child_uid(child_uid)
+        if mode is not None and mode not in VALID_MODES:
+            raise ValueError(f"Invalid mode '{mode}'. Must be one of: {', '.join(VALID_MODES)}")
+
+        api = await get_authenticated_api()
+        user_timezone = api._timezone
+        entry = find_entry(api, child_uid, DIAPER, interval_id)
+
+        changes = _detail_changes(entry.data, mode, pee_amount, poo_amount, color, consistency, notes)
+        if diaper_rash is not None:
+            changes["diaperRash"] = set_or_clear(diaper_rash)
+        if timestamp is not None:
+            changes["start"] = iso_datetime_to_timestamp(timestamp, user_timezone)
+
+        updated = save_entry(api, child_uid, DIAPER, entry, changes)
+
+        return {
+            "success": True,
+            "message": f"Diaper change updated for child {child_uid}",
+            "diaper_rash": bool(updated.get("diaperRash")),
+            **_updated_response(updated, interval_id, user_timezone)
+        }
+
+    except ValueError:
+        raise
+    except Exception as e:
+        raise Exception(f"Failed to update diaper change: {str(e)}")
+
+
+async def update_potty(
+    child_uid: str,
+    interval_id: str,
+    result: Optional[str] = None,
+    mode: Optional[str] = None,
+    pee_amount: Optional[str] = None,
+    poo_amount: Optional[str] = None,
+    color: Optional[str] = None,
+    consistency: Optional[str] = None,
+    notes: Optional[str] = None,
+    timestamp: Optional[str] = None
+) -> Dict[str, Any]:
+    """
+    Correct a potty (toilet training) event that was already logged. Use update_diaper for diaper changes.
+
+    Values that are left out stay as they are. Pass an empty string to remove an amount, the color, the
+    consistency, or the notes. If the mode changes, details that no longer fit it are removed.
+
+    Args:
+        child_uid: The child's unique identifier (from list_children)
+        interval_id: The entry to change (from get_diaper_history, or returned when it was logged)
+        result: New result - "wentPotty", "satButDry", or "accident" (optional)
+        mode: What came out - "pee", "poo", or "both" (optional). Required when a "satButDry" event
+              changes to another result.
+        pee_amount: New pee amount - "little", "medium", or "big" (optional)
+        poo_amount: New poo amount - "little", "medium", or "big" (optional)
+        color: New color of poo - "yellow", "brown", "black", "green", "red", or "gray" (optional)
+        consistency: New consistency of poo - "solid", "loose", "runny", "mucousy", "hard", "pebbles", or "diarrhea" (optional)
+        notes: New notes, replacing the old ones (optional)
+        timestamp: New time in ISO format (optional)
+
+    Returns:
+        Dict with keys, all showing the entry after the change:
+        - success (bool): True if the entry was changed
+        - message (str): Human-readable confirmation
+        - result (str): Result ("wentPotty", "satButDry", or "accident")
+        - mode (str): Mode ("pee", "poo", "both", or "dry" for "satButDry")
+        - pee_amount, poo_amount, color, consistency, notes (str | None): Details, None if not recorded
+        - timestamp (str): Time in local ISO format
+        - interval_id (str): Unique identifier for this potty record
+
+    Raises:
+        ValueError: If the entry isn't found, nothing is changed, or a value is invalid
+        Exception: When API fails
+    """
+    try:
+        await validate_child_uid(child_uid)
+        if result is not None and result not in VALID_RESULTS:
+            raise ValueError(f"Invalid result '{result}'. Must be one of: {', '.join(VALID_RESULTS)}")
+
+        api = await get_authenticated_api()
+        user_timezone = api._timezone
+        entry = find_entry(api, child_uid, POTTY, interval_id)
+
+        if result == "satButDry" and mode is None:
+            mode = "dry"
+        if result is not None or mode is not None:
+            new_result = result or entry.data.get("howItHappened")
+            new_mode = mode or entry.data.get("mode")
+            valid_modes = ["dry"] if new_result == "satButDry" else ["pee", "poo", "both"]
+            if new_mode not in valid_modes:
+                raise ValueError(
+                    f"Invalid mode '{new_mode}' for '{new_result}'. Must be one of: {', '.join(valid_modes)}"
+                )
+
+        changes = _detail_changes(entry.data, mode, pee_amount, poo_amount, color, consistency, notes)
+        if result is not None:
+            changes["howItHappened"] = result
+        if timestamp is not None:
+            changes["start"] = iso_datetime_to_timestamp(timestamp, user_timezone)
+
+        updated = save_entry(api, child_uid, POTTY, entry, changes)
+
+        return {
+            "success": True,
+            "message": f"Potty event updated for child {child_uid}",
+            "result": updated.get("howItHappened"),
+            **_updated_response(updated, interval_id, user_timezone)
+        }
+
+    except ValueError:
+        raise
+    except Exception as e:
+        raise Exception(f"Failed to update potty event: {str(e)}")
+
+
 async def get_diaper_history(
     child_uid: str,
     start_date: Optional[str] = None,
@@ -297,6 +536,7 @@ async def get_diaper_history(
         - color (str | None): Poo color if recorded, None otherwise
         - consistency (str | None): Poo consistency if recorded, None otherwise
         - notes (str | None): Notes if recorded, None otherwise
+        - interval_id (str): Unique identifier for this record, for update_diaper or update_potty
 
     Raises:
         Exception: When API fails
@@ -335,6 +575,7 @@ async def get_diaper_history(
                 "color": interval.get("color"),
                 "consistency": interval.get("consistency"),
                 "notes": interval.get("notes"),
+                "interval_id": interval["interval_id"],
             })
 
         return result
@@ -347,4 +588,6 @@ def register_diaper_tools(mcp):
     """Register diaper tracking tools with FastMCP instance."""
     mcp.tool()(log_diaper)
     mcp.tool()(log_potty)
+    mcp.tool()(update_diaper)
+    mcp.tool()(update_potty)
     mcp.tool()(get_diaper_history)

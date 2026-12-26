@@ -16,6 +16,7 @@ import requests
 from pydantic import BaseModel, Field
 
 from ..auth import get_authenticated_api
+from ..entries import EntryKind, find_entry, pick, save_entry, set_or_clear
 from ..utils import iso_datetime_to_timestamp, timestamp_to_local_iso, update_last_event
 from .children import validate_child_uid
 
@@ -25,6 +26,15 @@ CURATED_FOODS_URL = (
     + "?alt=media"
 )
 VALID_REACTIONS = ["LOVED", "MEH", "HATED", "ALLERGIC"]
+
+MEAL = EntryKind(
+    label="meal",
+    collection="feed",
+    matches=lambda entry: entry.get("mode") == "solids",
+    summarize=lambda entry: {
+        "lastSolid": pick(entry, "mode", "start", "foods", "reactions", "notes", "offset")
+    },
+)
 
 # Huckleberry's own food catalog, as {lowercase name: food id}. Kept after the first successful fetch.
 _curated_foods: Optional[Dict[str, str]] = None
@@ -97,6 +107,76 @@ def _create_custom_food(types_ref, name: str) -> str:
     return food_id
 
 
+def _food_names(foods: List[MealFood]) -> List[str]:
+    """Tidy up the food names. Raises ValueError if there are none, or one is blank."""
+    if not foods:
+        raise ValueError("At least one food is required")
+    names = [" ".join(food.name.split()) for food in foods]
+    if not all(names):
+        raise ValueError("Food names must not be blank")
+    return names
+
+
+def _validate_reaction(reaction: Optional[str]) -> None:
+    if reaction and reaction not in VALID_REACTIONS:
+        raise ValueError(
+            f"Invalid reaction '{reaction}'. Must be one of: {', '.join(VALID_REACTIONS)}"
+        )
+
+
+async def _store_foods(
+    api, types_ref, foods: List[MealFood], current: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
+    """Build a meal's `foods` field, adding unknown foods to the child's custom foods.
+
+    Args:
+        api: Authenticated HuckleberryAPI
+        types_ref: The child's Firestore document in "types"
+        foods: Foods in the meal
+        current: The `foods` field of the meal that is being changed. Its foods are matched first
+    """
+    names = _food_names(foods)
+    current_foods = {
+        _food_key(food["created_name"]): (food["id"], food["source"]) for food in (current or {}).values()
+    }
+
+    # Resolve every name before writing, so that a rejected meal leaves nothing behind.
+    custom_foods = _get_custom_foods(types_ref)
+    curated_foods = await _get_curated_foods(api)
+    resolved = []
+    seen = set()
+    for name in names:
+        key = _food_key(name)
+        if key in current_foods:
+            food_id, source = current_foods[key]
+        elif key in custom_foods:
+            food_id, source = custom_foods[key], "custom"
+        elif key in curated_foods:
+            food_id, source = curated_foods[key], "curated"
+        else:
+            food_id, source = None, "custom"
+        # Foods are stored by id, so a repeated food would overwrite the first one.
+        if (food_id or key) in seen:
+            raise ValueError(f"Food '{name}' is listed more than once")
+        seen.add(food_id or key)
+        resolved.append((food_id, source))
+
+    foods_data = {}
+    for food, name, (food_id, source) in zip(foods, names, resolved):
+        food_id = food_id or _create_custom_food(types_ref, name)
+        foods_data[food_id] = {"id": food_id, "created_name": name, "source": source}
+        if food.amount:
+            foods_data[food_id]["amount"] = food.amount
+    return foods_data
+
+
+def _describe_foods(foods_data: Dict[str, Any]) -> List[Dict[str, Any]]:
+    return [
+        {"name": food.get("created_name"), "amount": food.get("amount"), "source": food.get("source")}
+        for food in foods_data.values()
+    ]
+
+
 async def log_meal(
     child_uid: str,
     foods: List[MealFood],
@@ -136,15 +216,8 @@ async def log_meal(
     try:
         await validate_child_uid(child_uid)
 
-        if not foods:
-            raise ValueError("At least one food is required")
-        names = [" ".join(food.name.split()) for food in foods]
-        if not all(names):
-            raise ValueError("Food names must not be blank")
-        if reaction and reaction not in VALID_REACTIONS:
-            raise ValueError(
-                f"Invalid reaction '{reaction}'. Must be one of: {', '.join(VALID_REACTIONS)}"
-            )
+        names = _food_names(foods)
+        _validate_reaction(reaction)
 
         api = await get_authenticated_api()
         user_timezone = api._timezone
@@ -154,34 +227,7 @@ async def log_meal(
         client = api._get_firestore_client()
         types_ref = client.collection("types").document(child_uid)
 
-        # Resolve every name before writing, so that a rejected meal leaves nothing behind.
-        custom_foods = _get_custom_foods(types_ref)
-        curated_foods = await _get_curated_foods(api)
-        resolved = []
-        seen = set()
-        for name in names:
-            key = _food_key(name)
-            if key in custom_foods:
-                food_id, source = custom_foods[key], "custom"
-            elif key in curated_foods:
-                food_id, source = curated_foods[key], "curated"
-            else:
-                food_id, source = None, "custom"
-            # Foods are stored by id, so a repeated food would overwrite the first one.
-            if (food_id or key) in seen:
-                raise ValueError(f"Food '{name}' is listed more than once")
-            seen.add(food_id or key)
-            resolved.append((food_id, source))
-
-        foods_data = {}
-        logged_foods = []
-        for food, name, (food_id, source) in zip(foods, names, resolved):
-            food_id = food_id or _create_custom_food(types_ref, name)
-            entry = {"id": food_id, "created_name": name, "source": source}
-            if food.amount:
-                entry["amount"] = food.amount
-            foods_data[food_id] = entry
-            logged_foods.append({"name": name, "amount": food.amount, "source": source})
+        foods_data = await _store_foods(api, types_ref, foods)
 
         meal_data = {
             "mode": "solids",
@@ -204,7 +250,7 @@ async def log_meal(
         return {
             "success": True,
             "message": f"Logged meal ({', '.join(names)}) for child {child_uid}",
-            "foods": logged_foods,
+            "foods": _describe_foods(foods_data),
             "reaction": reaction,
             "timestamp": timestamp_to_local_iso(meal_time, user_timezone),
             "interval_id": interval_id
@@ -216,6 +262,80 @@ async def log_meal(
         raise Exception(f"Failed to log meal: {str(e)}")
 
 
+async def update_meal(
+    child_uid: str,
+    interval_id: str,
+    foods: Optional[List[MealFood]] = None,
+    reaction: Optional[str] = None,
+    notes: Optional[str] = None,
+    timestamp: Optional[str] = None
+) -> Dict[str, Any]:
+    """
+    Correct a solid food meal that was already logged. Values that are left out stay as they are.
+
+    Args:
+        child_uid: The child's unique identifier (from list_children)
+        interval_id: The entry to change (from get_feeding_history, or returned when it was logged)
+        foods: The meal's complete new list of foods, replacing the old one (optional). Repeat the foods
+               and amounts that stay. Names are matched as in log_meal.
+        reaction: New reaction - "LOVED", "MEH", "HATED", or "ALLERGIC". Empty string removes it (optional)
+        notes: New notes, replacing the old ones. Empty string removes them (optional)
+        timestamp: New time in ISO format (optional)
+
+    Returns:
+        Dict with keys, all showing the entry after the change:
+        - success (bool): True if the entry was changed
+        - message (str): Human-readable confirmation
+        - foods (list): Foods, each with name, amount, and source ("curated" or "custom")
+        - reaction (str | None): Reaction, None if not recorded
+        - notes (str | None): Notes, None if not recorded
+        - timestamp (str): Meal time in local ISO format
+        - interval_id (str): Unique identifier for this meal record
+
+    Raises:
+        ValueError: If the entry isn't found, nothing is changed, or a value is invalid
+        Exception: When API fails
+    """
+    try:
+        await validate_child_uid(child_uid)
+        _validate_reaction(reaction)
+
+        api = await get_authenticated_api()
+        user_timezone = api._timezone
+        entry = find_entry(api, child_uid, MEAL, interval_id)
+
+        changes: Dict[str, Any] = {}
+        if reaction is not None:
+            changes["reactions"] = set_or_clear({reaction: True} if reaction else None)
+        if notes is not None:
+            changes["notes"] = set_or_clear(notes)
+        if timestamp is not None:
+            changes["start"] = iso_datetime_to_timestamp(timestamp, user_timezone)
+        # Last, because it can add custom foods, which an invalid value above must prevent.
+        if foods is not None:
+            types_ref = api._get_firestore_client().collection("types").document(child_uid)
+            changes["foods"] = await _store_foods(api, types_ref, foods, entry.data.get("foods"))
+
+        updated = save_entry(api, child_uid, MEAL, entry, changes)
+        reactions = updated.get("reactions") or {}
+
+        return {
+            "success": True,
+            "message": f"Meal updated for child {child_uid}",
+            "foods": _describe_foods(updated.get("foods") or {}),
+            "reaction": next((name for name, is_set in reactions.items() if is_set), None),
+            "notes": updated.get("notes"),
+            "timestamp": timestamp_to_local_iso(updated["start"], user_timezone),
+            "interval_id": interval_id
+        }
+
+    except ValueError:
+        raise
+    except Exception as e:
+        raise Exception(f"Failed to update meal: {str(e)}")
+
+
 def register_meal_tools(mcp):
     """Register solid food tools with FastMCP instance."""
     mcp.tool()(log_meal)
+    mcp.tool()(update_meal)

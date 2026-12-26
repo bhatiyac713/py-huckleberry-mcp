@@ -6,7 +6,25 @@ from typing import Any, Dict, List, Optional
 from datetime import datetime, timezone, timedelta
 from ..auth import get_authenticated_api
 from .children import validate_child_uid
-from ..utils import iso_to_timestamp, iso_datetime_to_timestamp, timestamp_to_local_iso
+from ..entries import EntryKind, find_entry, save_entry
+from ..utils import get_intervals, iso_to_timestamp, iso_datetime_to_timestamp, timestamp_to_local_iso
+
+STORED_UNITS = {
+    "metric": {"weight": "kg", "height": "cm", "head": "hcm"},
+    "imperial": {"weight": "lbs", "height": "in", "head": "hin"},
+}
+
+GROWTH = EntryKind(
+    label="growth",
+    collection="health",
+    subcollection="data",  # Shared with medication and temperature entries
+    matches=lambda entry: entry.get("mode") == "growth",
+    summarize=lambda entry: {
+        "lastGrowthEntry": {
+            field: value for field, value in entry.items() if field not in ("interval_id", "is_multi_entry")
+        }
+    },
+)
 
 
 async def log_growth(
@@ -39,6 +57,7 @@ async def log_growth(
         - head (float | None): Logged head circumference, None if not provided
         - units (str): Measurement system used ("imperial" or "metric")
         - timestamp (str): Logged time in local ISO format
+        - interval_id (str): Unique identifier for this growth record
 
     Raises:
         ValueError: If units is invalid or no measurements provided
@@ -87,26 +106,10 @@ async def log_growth(
         }
 
         # Add measurements with proper unit fields
-        if units == "metric":
-            if weight is not None:
-                growth_entry["weight"] = float(weight)
-                growth_entry["weightUnits"] = "kg"
-            if height is not None:
-                growth_entry["height"] = float(height)
-                growth_entry["heightUnits"] = "cm"
-            if head is not None:
-                growth_entry["head"] = float(head)
-                growth_entry["headUnits"] = "hcm"
-        else:  # imperial
-            if weight is not None:
-                growth_entry["weight"] = float(weight)
-                growth_entry["weightUnits"] = "lbs"
-            if height is not None:
-                growth_entry["height"] = float(height)
-                growth_entry["heightUnits"] = "in"
-            if head is not None:
-                growth_entry["head"] = float(head)
-                growth_entry["headUnits"] = "hin"
+        for name, value in [("weight", weight), ("height", height), ("head", head)]:
+            if value is not None:
+                growth_entry[name] = float(value)
+                growth_entry[f"{name}Units"] = STORED_UNITS[units][name]
 
         # Create interval document in health/{child_uid}/data subcollection
         health_data_ref = health_ref.collection("data").document(interval_id)
@@ -140,13 +143,104 @@ async def log_growth(
             "height": height,
             "head": head,
             "units": units,
-            "timestamp": timestamp_to_local_iso(measurement_time, user_timezone)
+            "timestamp": timestamp_to_local_iso(measurement_time, user_timezone),
+            "interval_id": interval_id
         }
 
     except ValueError as e:
         raise
     except Exception as e:
         raise Exception(f"Failed to log growth measurements: {str(e)}")
+
+
+def _units_of(entry: Dict[str, Any], measurement: str) -> str:
+    """Measurement system that an entry uses for a measurement or, if it lacks that one, for the others."""
+    for name in (measurement, "weight", "height", "head"):
+        stored = entry.get(f"{name}Units")
+        if stored:
+            return "metric" if stored == STORED_UNITS["metric"][name] else "imperial"
+    return "imperial"
+
+
+async def update_growth(
+    child_uid: str,
+    interval_id: str,
+    weight: Optional[float] = None,
+    height: Optional[float] = None,
+    head: Optional[float] = None,
+    units: Optional[str] = None,
+    timestamp: Optional[str] = None
+) -> Dict[str, Any]:
+    """
+    Correct growth measurements that were already logged. Values that are left out stay as they are.
+
+    Args:
+        child_uid: The child's unique identifier (from list_children)
+        interval_id: The entry to change (from get_growth_history, or returned when it was logged)
+        weight: New weight (lbs if imperial, kg if metric) (optional)
+        height: New height (inches if imperial, cm if metric) (optional)
+        head: New head circumference (inches if imperial, cm if metric) (optional)
+        units: Measurement system of the new values - "imperial" or "metric". Defaults to the system
+               that the entry already uses.
+        timestamp: New time in ISO format (optional)
+
+    Returns:
+        Dict with keys, all showing the entry after the change:
+        - success (bool): True if the entry was changed
+        - message (str): Human-readable confirmation
+        - weight, height, head (float | None): Measurements, None if not recorded
+        - weight_units, height_units, head_units (str | None): Units of each measurement
+        - timestamp (str): Measurement time in local ISO format
+        - interval_id (str): Unique identifier for this growth record
+
+    Raises:
+        ValueError: If the entry isn't found, nothing is changed, or a value is invalid
+        Exception: When API fails
+    """
+    try:
+        await validate_child_uid(child_uid)
+
+        measurements = {
+            name: value for name, value in [("weight", weight), ("height", height), ("head", head)]
+            if value is not None
+        }
+        if any(value <= 0 for value in measurements.values()):
+            raise ValueError("Measurements must be positive numbers")
+        if units is not None and units not in STORED_UNITS:
+            raise ValueError(f"Invalid units '{units}'. Must be 'imperial' or 'metric'.")
+        if units is not None and not measurements:
+            raise ValueError("To change the units, pass the measurements in the new units too")
+
+        api = await get_authenticated_api()
+        user_timezone = api._timezone
+        entry = find_entry(api, child_uid, GROWTH, interval_id)
+
+        changes: Dict[str, Any] = {}
+        for name, value in measurements.items():
+            changes[name] = float(value)
+            changes[f"{name}Units"] = STORED_UNITS[units or _units_of(entry.data, name)][name]
+        if timestamp is not None:
+            changes["start"] = iso_datetime_to_timestamp(timestamp, user_timezone)
+
+        updated = save_entry(api, child_uid, GROWTH, entry, changes)
+
+        return {
+            "success": True,
+            "message": f"Growth measurements updated for child {child_uid}",
+            "weight": updated.get("weight"),
+            "height": updated.get("height"),
+            "head": updated.get("head"),
+            "weight_units": updated.get("weightUnits"),
+            "height_units": updated.get("heightUnits"),
+            "head_units": updated.get("headUnits"),
+            "timestamp": timestamp_to_local_iso(updated["start"], user_timezone),
+            "interval_id": interval_id
+        }
+
+    except ValueError:
+        raise
+    except Exception as e:
+        raise Exception(f"Failed to update growth measurements: {str(e)}")
 
 
 async def get_latest_growth(child_uid: str) -> Dict[str, Any]:
@@ -222,6 +316,8 @@ async def get_growth_history(
         - weight (float | None): Weight value if recorded, None otherwise
         - height (float | None): Height value if recorded, None otherwise
         - head (float | None): Head circumference if recorded, None otherwise
+        - weight_units, height_units, head_units (str | None): Units of each measurement
+        - interval_id (str): Unique identifier for this growth record, for update_growth
 
     Raises:
         Exception: When API fails
@@ -244,11 +340,14 @@ async def get_growth_history(
         else:
             end_timestamp = iso_to_timestamp(end_date, user_timezone)
 
-        # Use get_health_entries which returns growth/health measurements
-        entries = api.get_health_entries(child_uid, start_timestamp, end_timestamp)
+        health_ref = api._get_firestore_client().collection("health").document(child_uid)
+        entries = get_intervals(health_ref, start_timestamp, end_timestamp, GROWTH.subcollection)
 
         result = []
         for entry in entries:
+            if not GROWTH.matches(entry):
+                continue
+
             # Convert timestamp to ISO format in user's timezone
             timestamp = timestamp_to_local_iso(entry["start"], user_timezone)
 
@@ -257,6 +356,10 @@ async def get_growth_history(
                 "weight": entry.get("weight"),
                 "height": entry.get("height"),
                 "head": entry.get("head"),
+                "weight_units": entry.get("weightUnits"),
+                "height_units": entry.get("heightUnits"),
+                "head_units": entry.get("headUnits"),
+                "interval_id": entry["interval_id"],
             })
 
         return result
@@ -268,5 +371,6 @@ async def get_growth_history(
 def register_growth_tools(mcp):
     """Register growth tracking tools with FastMCP instance."""
     mcp.tool()(log_growth)
+    mcp.tool()(update_growth)
     mcp.tool()(get_latest_growth)
     mcp.tool()(get_growth_history)

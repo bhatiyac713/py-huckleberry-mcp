@@ -91,7 +91,7 @@ def test_get_intervals_filters_batches_and_sorts():
     doc = api._get_firestore_client().collection("diaper").document("child1")
 
     assert get_intervals(doc, 100, 200) == [
-        {"start": 100, "is_multi_entry": True},
-        {"start": 150, "isPotty": True, "is_multi_entry": False},
-        {"start": 199, "is_multi_entry": True},
+        {"start": 100, "interval_id": "batched1", "is_multi_entry": True},
+        {"start": 150, "isPotty": True, "interval_id": "single0", "is_multi_entry": False},
+        {"start": 199, "interval_id": "batched2", "is_multi_entry": True},
     ]

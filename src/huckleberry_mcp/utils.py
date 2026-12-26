@@ -92,21 +92,24 @@ def update_last_event(doc_ref, field: str, event: dict, updated_at: float) -> No
     )
 
 
-def get_intervals(doc_ref, start_timestamp: int, end_timestamp: int) -> list[dict]:
+def get_intervals(
+    doc_ref, start_timestamp: float, end_timestamp: float, subcollection: str = "intervals"
+) -> list[dict]:
     """Read a child's logged events in a date range, with every field that Huckleberry stores.
 
-    Replaces get_feed_intervals and get_diaper_intervals of huckleberry-api 0.1.x, which drop the potty and
-    solid food fields, and return an incomplete list instead of failing when a query fails.
+    Replaces the history methods of huckleberry-api 0.1.x, which drop the entry ids and the potty and solid
+    food fields, and return an incomplete list instead of failing when a query fails.
 
     Args:
-        doc_ref: The child's Firestore document in "feed" or "diaper"
+        doc_ref: The child's Firestore document in "sleep", "feed", "diaper" or "health"
         start_timestamp: Start of the range (Unix timestamp), inclusive
         end_timestamp: End of the range (Unix timestamp), exclusive
+        subcollection: Where the events are. "data" for "health", "intervals" for the others
 
     Returns:
-        Stored events by start time, each with an added `is_multi_entry` flag
+        Stored events by start time, each with an added `interval_id` and `is_multi_entry` flag
     """
-    intervals_ref = doc_ref.collection("intervals")
+    intervals_ref = doc_ref.collection(subcollection)
     events = []
 
     single_docs = (
@@ -118,15 +121,15 @@ def get_intervals(doc_ref, start_timestamp: int, end_timestamp: int) -> list[dic
     for doc in single_docs:
         data = doc.to_dict() or {}
         if data and not data.get("multi"):
-            events.append({**data, "is_multi_entry": False})
+            events.append({**data, "interval_id": doc.id, "is_multi_entry": False})
 
     # Some events are batched into one document, which can't be queried by date.
     for doc in intervals_ref.where(filter=firestore.FieldFilter("multi", "==", True)).stream():
         entries = (doc.to_dict() or {}).get("data")
         if not isinstance(entries, dict):
             continue
-        for entry in entries.values():
+        for interval_id, entry in entries.items():
             if isinstance(entry, dict) and "start" in entry and start_timestamp <= entry["start"] < end_timestamp:
-                events.append({**entry, "is_multi_entry": True})
+                events.append({**entry, "interval_id": interval_id, "is_multi_entry": True})
 
     return sorted(events, key=lambda event: event["start"])
