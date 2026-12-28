@@ -96,6 +96,8 @@ async def test_complete_sleep_success(mock_api):
 @pytest.mark.asyncio
 async def test_cancel_sleep_success(mock_api):
     """Test cancelling a sleep session."""
+    sleep_doc = mock_api._get_firestore_client().collection("sleep").document("child1")
+    sleep_doc.get.return_value.to_dict.return_value = {"timer": {"active": True, "timerStartTime": 1704103200000}}
     with patch("huckleberry_mcp.tools.sleep.get_authenticated_api", return_value=mock_api), \
          patch("huckleberry_mcp.tools.children.get_authenticated_api", return_value=mock_api):
 

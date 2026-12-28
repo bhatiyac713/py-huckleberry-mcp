@@ -10,6 +10,7 @@ from huckleberry_mcp.tools.feeding import register_feeding_tools
 from huckleberry_mcp.tools.meal import register_meal_tools
 from huckleberry_mcp.tools.diaper import register_diaper_tools
 from huckleberry_mcp.tools.growth import register_growth_tools
+from huckleberry_mcp.tools.timers import register_timer_tools
 
 
 # Create FastMCP server instance
@@ -22,6 +23,7 @@ register_feeding_tools(mcp)
 register_meal_tools(mcp)
 register_diaper_tools(mcp)
 register_growth_tools(mcp)
+register_timer_tools(mcp)
 
 
 async def main():

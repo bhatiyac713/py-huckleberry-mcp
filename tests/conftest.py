@@ -133,7 +133,7 @@ def db():
     api.get_children.return_value = [{"uid": "child1", "name": "Alice"}]
     api._get_firestore_client.return_value = client
     api._get_timezone_offset_minutes.return_value = 300.0
-    modules = ("children", "sleep", "feeding", "meal", "diaper", "growth")
+    modules = ("children", "sleep", "feeding", "meal", "diaper", "growth", "timers")
     patches = [patch(f"huckleberry_mcp.tools.{name}.get_authenticated_api", return_value=api) for name in modules]
     for p in patches:
         p.start()

@@ -22,8 +22,9 @@ from datetime import datetime, timezone, timedelta
 from ..auth import get_authenticated_api
 from .children import validate_child_uid
 from ..entries import EntryKind, find_entry, pick, save_entry
+from ..timers import check_no_active_timer, require_active_timer
 from ..utils import (
-    check_no_active_timer, get_intervals, iso_to_timestamp, iso_datetime_to_timestamp, timer_start_to_timestamp,
+    get_intervals, iso_to_timestamp, iso_datetime_to_timestamp, timer_start_to_timestamp,
     timestamp_to_local_iso
 )
 
@@ -520,13 +521,13 @@ async def start_breastfeeding(child_uid: str, side: str, start_time: Optional[st
 
         start = time.time() if start_time is None else timer_start_to_timestamp(start_time, api._timezone)
 
-        feed_ref = api._get_firestore_client().collection("feed").document(child_uid)
-        check_no_active_timer(feed_ref, "feeding")
+        check_no_active_timer(api, child_uid, "breastfeeding")
 
         # Start feeding timer
         api.start_feeding(child_uid, side=side.lower())
         if start_time is not None:
             # The library always starts at the current time. Feeding timers store seconds, unlike sleep timers.
+            feed_ref = api._get_firestore_client().collection("feed").document(child_uid)
             feed_ref.update({"timer.feedStartTime": start, "timer.timerStartTime": start})
 
         return {
@@ -712,7 +713,9 @@ async def cancel_feeding(child_uid: str) -> Dict[str, Any]:
     """
     Cancel and discard a feeding tracking session.
 
-    Ends the active feeding session without saving it. The session data is discarded.
+    Ends the active feeding session without saving it. The session data is discarded, so unless the user
+    knows what is running, tell them first (see get_active_timers). The result describes the discarded
+    session, so that it can still be logged with log_breastfeeding.
 
     Args:
         child_uid: The child's unique identifier (from list_children)
@@ -722,10 +725,16 @@ async def cancel_feeding(child_uid: str) -> Dict[str, Any]:
         - success (bool): True if session cancelled
         - message (str): Human-readable confirmation
         - timestamp (str): Cancellation time in local ISO format
+        - start_time (str | None): When the cancelled session started, in local ISO format. None if it isn't recorded
+        - state (str): Whether it was "running" or "paused"
+        - timer_type (str): "breastfeeding"
+        - side (str): The side it was on
+        - left_duration_minutes (int): Time on left breast
+        - right_duration_minutes (int): Time on right breast
 
     Raises:
-        ValueError: If child_uid is invalid
-        Exception: If no active feeding session exists (running or paused), or API fails
+        ValueError: If child_uid is invalid, or no feeding session is active (running or paused)
+        Exception: When API fails
 
     Precondition:
         A feeding session must be active (running or paused).
@@ -734,13 +743,16 @@ async def cancel_feeding(child_uid: str) -> Dict[str, Any]:
         await validate_child_uid(child_uid)
         api = await get_authenticated_api()
 
+        timer = require_active_timer(api, child_uid, "breastfeeding")
+
         # Cancel feeding timer
         api.cancel_feeding(child_uid)
 
         return {
             "success": True,
             "message": f"Feeding tracking cancelled for child {child_uid}",
-            "timestamp": timestamp_to_local_iso(time.time(), api._timezone)
+            "timestamp": timestamp_to_local_iso(time.time(), api._timezone),
+            **timer
         }
 
     except ValueError as e:
