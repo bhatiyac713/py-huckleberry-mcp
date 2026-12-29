@@ -105,6 +105,13 @@ List all child profiles with their UID, name, and birth date.
 
 **Example**: "List my children"
 
+### Active Timers
+
+#### `get_active_timers`
+List every sleep and breastfeeding timer that is running or paused, for all children, including timers started in the Huckleberry app. Shows the child, the timer type, its state, and when it started. Sleep timers also show when they were paused, and breastfeeding timers the current side and the time on each side.
+
+**Example**: "Is a timer running?"
+
 ### Sleep Tracking
 
 #### `log_sleep`
@@ -121,7 +128,7 @@ Directly log a completed sleep session without using the timer. Useful for retro
 **Example**: "Log a sleep session from 2pm to 4pm yesterday"
 
 #### `start_sleep`
-Begin a sleep tracking session for a child using real-time timer. Fails if a sleep timer is already running or paused for the child.
+Begin a sleep tracking session for a child using real-time timer. Fails if a sleep timer is already running or paused for the child. The error says when that timer started.
 
 **Parameters**:
 - `child_uid` (string, required): The child's unique identifier
@@ -156,7 +163,7 @@ Complete and save a sleep tracking session.
 **Example**: "Complete the sleep session"
 
 #### `cancel_sleep`
-Cancel and discard a sleep tracking session.
+Cancel and discard a sleep tracking session. Returns when it started and, if it was paused, when, so it can still be logged with `log_sleep`. Fails if no sleep timer is active.
 
 **Parameters**:
 - `child_uid` (string, required): The child's unique identifier
@@ -199,7 +206,7 @@ Directly log a completed breastfeeding session without using the timer. Useful f
 - "Log breastfeeding: 10 minutes left, 15 minutes right, starting at 3pm today"
 
 #### `start_breastfeeding`
-Begin a breastfeeding tracking session using real-time timer. Fails if a feeding timer is already running or paused for the child.
+Begin a breastfeeding tracking session using real-time timer. Fails if a feeding timer is already running or paused for the child. The error says when that timer started.
 
 **Parameters**:
 - `child_uid` (string, required): The child's unique identifier
@@ -241,7 +248,7 @@ Complete and save a feeding tracking session.
 **Example**: "Complete feeding"
 
 #### `cancel_feeding`
-Cancel and discard a feeding tracking session.
+Cancel and discard a feeding tracking session. Returns when it started and the time on each side, so it can still be logged with `log_breastfeeding`. Fails if no feeding timer is active.
 
 **Parameters**:
 - `child_uid` (string, required): The child's unique identifier
@@ -494,7 +501,7 @@ uv run pytest tests/ --cov=huckleberry_mcp --cov-report=html
 This server is fully refactored to match the actual [py-huckleberry-api](https://github.com/Woyken/py-huckleberry-api) library interface:
 
 - All history methods use Unix timestamps internally and convert to/from ISO dates
-- Timer operations (sleep/feeding) directly call API methods without status pre-checks
+- Starting or cancelling a timer checks its state first. The other timer operations call API methods without status pre-checks
 - Growth tracking uses `head` parameter instead of `head_circumference`
 - Diaper logging includes amount fields (`pee_amount`, `poo_amount`) and uses `color` instead of `poo_color`
 - The server starts successfully even with invalid credentials, returning helpful errors when tools are called
@@ -531,7 +538,7 @@ If you see "Failed to spawn process: No such file or directory":
 
 1. Make sure you've listed children first to get valid child UIDs
 2. Verify the child UID is correct when using tools
-3. Timer sessions can be started/stopped without checking status first
+3. If a timer can't be started or cancelled, use `get_active_timers` to see what is running
 4. Review error messages for specific validation issues (invalid colors, amounts, etc.)
 
 ## Security Considerations

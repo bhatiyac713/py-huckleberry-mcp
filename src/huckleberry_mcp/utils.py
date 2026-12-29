@@ -72,22 +72,6 @@ def timer_start_to_timestamp(start_time: str, user_timezone=None) -> int:
     return timestamp
 
 
-def check_no_active_timer(doc_ref, label: str) -> None:
-    """Refuse to start a timer while one is running or paused. The library would replace it without warning.
-
-    Args:
-        doc_ref: The child's Firestore document in "sleep" or "feed"
-        label: What the timer tracks, for the error message
-
-    Raises:
-        ValueError: If a timer is active
-    """
-    timer = (doc_ref.get().to_dict() or {}).get("timer") or {}
-    if timer.get("active"):
-        state = "paused" if timer.get("paused") else "running"
-        raise ValueError(f"A {label} timer is already {state} for this child. Complete or cancel it first")
-
-
 def timestamp_to_local_iso(timestamp: float, user_timezone=None) -> str:
     """Convert Unix timestamp to ISO string in user's local timezone.
 
